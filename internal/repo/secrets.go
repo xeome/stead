@@ -148,7 +148,7 @@ func (c *checker) hostSecrets(h *Host, img *Image, rel string) {
 			}
 		}
 	}
-	if img.public {
+	if img.Public {
 		return
 	}
 	s := have["registry.env.sops"]

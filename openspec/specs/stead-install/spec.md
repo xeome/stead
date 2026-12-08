@@ -1,0 +1,35 @@
+# stead-install Specification
+
+## Purpose
+`stead install <host>` builds and pushes the image of one host, then prints the steps that put it on a machine that runs another Linux with podman, in one reboot. The steps run as root on that machine. The host keeps the machine's own SSH host key, so its `ssh_host_key` in `host.yml` is that machine's key: `ssh-keyscan -t ed25519 <machine> 2>/dev/null | grep -v '^#' | cut -d' ' -f2-`. stead makes no host key, and no private key leaves the machine. Installing over a system that already runs bootc is not part of it: such a host moves with `bootc switch`.
+
+## Requirements
+### Requirement: Install builds and pushes one host
+`stead install <host>` SHALL build the shared image of the host's image and the image of that one host as `stead build` does, removing the tags of the image's other hosts first. It SHALL then push that host as `stead push` does. Before it removes tags or builds, it SHALL refuse a host that is not a test host at the tip of the release branch when the stead folder at HEAD differs from that tip by `stead push`'s rule. When the build or the push does not succeed, it SHALL print no steps and exit 1.
+
+#### Scenario: Install builds only its host
+- **WHEN** image `web` has the hosts `web1` and `web1-test`, and the user runs `stead install web1` on the tip of the release branch
+- **THEN** stead removes `registry.example.com/stead/web:web1` and `registry.example.com/stead/web:web1-test`, builds `localhost/stead/web:shared` and `registry.example.com/stead/web:web1` only, and pushes `web1`
+
+#### Scenario: Install from a commit whose stead folder differs from the tip
+- **WHEN** the user runs `stead install web1` on a commit whose stead folder differs from the tip of the release branch
+- **THEN** stead runs no podman command, prints no steps and exits 1
+
+#### Scenario: Install a test host from a branch commit
+- **WHEN** `hosts/web1-test/host.yml` sets `test_host: true` at the tip of the release branch, and the user runs `stead install web1-test` on a commit on branch `topic`
+- **THEN** stead builds and pushes `web1-test` and prints the steps
+
+### Requirement: Printed install steps
+After the push, stead SHALL print numbered steps to run as root on the machine: `podman login --authfile /etc/ostree/auth.json <registry>` unless `image.yml` sets `registry: public`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of the machine's SSH host key into the new system; one reboot; the checks after it. It SHALL print no private key.
+
+#### Scenario: Install steps for a private registry
+- **WHEN** `images/db/image.yml` has `address: registry.example.com/stead/db` and no `registry`, and the user runs `stead install db1`
+- **THEN** the steps start with `podman login --authfile /etc/ostree/auth.json registry.example.com`, and the install runs `podman run --rm --authfile /etc/ostree/auth.json --privileged …`
+
+#### Scenario: Install steps for a public registry
+- **WHEN** `images/web/image.yml` sets `registry: public`, and the user runs `stead install web1`
+- **THEN** the steps hold no `podman login` and no `--authfile`
+
+#### Scenario: Install on a machine with another SSH host key
+- **WHEN** `hosts/db1/host.yml` has `ssh_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F root@db1`, and the machine's `/etc/ssh/ssh_host_ed25519_key.pub` holds another key
+- **THEN** the install step that `stead install db1` prints runs no `bootc install`, prints `stopped: this machine's SSH host key is not ssh_host_key in hosts/db1/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again` and fails

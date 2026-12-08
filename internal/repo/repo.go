@@ -64,7 +64,7 @@ type Image struct {
 	Layers    []Layer // in import order
 	Apps      []*App  // the layers' apps with the image's own on top, by name
 	OK        bool
-	public    bool // registry: public
+	Public    bool
 }
 
 // OK is false when the host or its image failed a check.
@@ -232,7 +232,7 @@ func (c *checker) check(wantVersion string) *Repo {
 			m = c.imageFile(rel+"/image.yml", &f)
 		}
 		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), Address: f.Address, Fedora: f.Fedora, Update: f.Update,
-			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network, public: f.Registry == "public"}
+			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network, Public: f.Registry == "public"}
 		c.compose(img, rel+"/image.yml", m, f.Imports, layers, layerApps, c.apps(rel+"/apps"))
 		img.OK = len(c.fails) == n
 		for _, l := range img.Layers {

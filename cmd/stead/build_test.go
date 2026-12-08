@@ -15,6 +15,10 @@ import (
 
 const fakePodman = `#!/bin/sh
 echo "$*" >>"$OUT/podman.log"
+case $1 in
+image) cat "$OUT/images/$(echo "$3" | tr /: __)" 2>/dev/null || { echo "Error: $3: image not known" >&2; exit 125; }; exit 0 ;;
+push) echo "sha256:$(echo "$5" | sha256sum | cut -c1-64)" >"$3"; exit 0 ;;
+esac
 [ "$1" = build ] || exit 0
 [ -z "${AFTER:-}" ] || sh -c "$AFTER"
 for a in "$@"; do
@@ -28,6 +32,11 @@ mkdir -p "$OUT/ctx"
 cp -r "$ctx" "$OUT/ctx/$(echo "$tag" | tr /: __)"
 case $tag in *"${FAIL:-no such tag}") exit 1 ;; esac
 printf 'sha256:%064d\n' "$(ls "$OUT/ctx" | wc -l)" >"$iid"
+case $tag in *:shared) exit 0 ;; esac
+rev=$(sed -n 's/^LABEL org.opencontainers.image.revision="\(.*\)"$/\1/p' "$ctx/Containerfile")
+mod=$(sed -n 's/.*stead.cli.modified="\(.*\)"$/\1/p' "$ctx/Containerfile")
+mkdir -p "$OUT/images"
+printf '[{"Id":"%s","Labels":{"org.opencontainers.image.revision":"%s","stead.cli.modified":"%s"}}]\n' "$(cat "$iid")" "$rev" "$mod" >"$OUT/images/$(echo "$tag" | tr /: __)"
 `
 
 const (
@@ -119,6 +128,11 @@ func runBuild(t *testing.T, bin string, args, env []string, muts ...mutation) bu
 	for _, m := range muts {
 		m(t, b.dir)
 	}
+	return runStead(t, bin, b, append([]string{"build"}, args...), env)
+}
+
+func runStead(t *testing.T, bin string, b built, args, env []string) built {
+	t.Helper()
 	fakes := t.TempDir()
 	write(filepath.Join(fakes, "podman"), fakePodman)(t, "/")
 	write(filepath.Join(fakes, "skopeo"), "#!/bin/sh\n[ -z \"${SKOPEO_FAIL:-}\" ] || { echo 'manifest unknown' >&2; exit 1; }\necho sha256:"+strings.Repeat("c", 64)+"\n")(t, "/")
@@ -127,7 +141,7 @@ func runBuild(t *testing.T, bin string, args, env []string, muts ...mutation) bu
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command(bin, append([]string{"build"}, args...)...)
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = b.dir
 	cmd.Env = append(append(append(os.Environ(), gitEnv...), "PATH="+fakes+":"+os.Getenv("PATH"), "OUT="+b.out), env...)
 	var out, errb bytes.Buffer

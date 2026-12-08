@@ -5,7 +5,7 @@ stead.yml at the repo root holds the settings for the whole repo: the stead vers
 
 ## Requirements
 ### Requirement: stead.yml keys
-`stead.yml` SHALL hold `version` (required), `release_branch` (optional string) and `editor_keys` (optional list of age recipients).
+`stead.yml` SHALL hold `version` (required), `release_branch` (optional string) and `editor_keys` (optional list of age recipients). `release_branch` names the branch on origin that `stead push` and `stead install` push from. stead reads it from `stead.yml` at the tip of origin's default branch, the branch origin's HEAD names, never from the checkout. Without it, that branch is the default branch. When origin's HEAD names no branch, they refuse.
 
 #### Scenario: stead.yml without version
 - **WHEN** `stead.yml` holds only `release_branch: main`

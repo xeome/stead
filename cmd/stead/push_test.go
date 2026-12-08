@@ -1,0 +1,400 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const db1 = "registry.example.com/stead/db:db1"
+
+// the digest the fake podman push writes for a tag.
+func digestOf(tag string) string {
+	sum := sha256.Sum256([]byte(tag + "\n"))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func pushSetup(t *testing.T, sub string, muts ...mutation) built {
+	t.Helper()
+	root := t.TempDir()
+	b := built{dir: filepath.Join(root, sub), out: t.TempDir()}
+	if err := os.CopyFS(b.dir, os.DirFS("../../testdata/repos/valid")); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range muts {
+		m(t, b.dir)
+	}
+	git(t, root, "init", "-q", "-b", "main")
+	git(t, root, "add", "-A")
+	git(t, root, "commit", "-q", "-m", "init")
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	git(t, root, "clone", "-q", "--bare", root, origin)
+	git(t, root, "remote", "add", "origin", origin)
+	return b
+}
+
+func tagged(t *testing.T, b built, tag, revision, modified string) {
+	t.Helper()
+	var labels []string
+	if modified != "" {
+		labels = append(labels, `"stead.cli.modified":"`+modified+`"`)
+	}
+	if revision != "" {
+		labels = append(labels, `"org.opencontainers.image.revision":"`+revision+`"`)
+	}
+	write(filepath.Join(b.out, "images", strings.NewReplacer("/", "_", ":", "_").Replace(tag)),
+		`[{"Id":"id-`+tag+`","Labels":{`+strings.Join(labels, ",")+`}}]`)(t, "/")
+}
+
+func (b built) pushes() [][]string {
+	var out [][]string
+	for _, c := range b.podman {
+		if c[0] == "push" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (b built) named(host string) bool {
+	return slices.ContainsFunc(b.stderr, func(l string) bool { return strings.HasPrefix(l, "stead: "+host+": not pushed: ") })
+}
+
+func commitNext(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	git(t, dir, append([]string{"commit", "-q", "-m", "next"}, args...)...)
+	return git(t, dir, "rev-parse", "HEAD")
+}
+
+func commitFile(t *testing.T, dir, path string) string {
+	t.Helper()
+	write(path, "changed\n")(t, dir)
+	git(t, dir, "add", "--", path)
+	return commitNext(t, dir)
+}
+
+func TestPush(t *testing.T) {
+	t.Run("Image built from the tip is pushed", func(t *testing.T) {
+		b := pushSetup(t, "", replace("stead.yml", "release_branch: main\n", ""))
+		tagged(t, b, web1, git(t, b.dir, "rev-parse", "HEAD"), "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if want := []string{"web1 " + digestOf(web1), ""}; r.code != 0 || !slices.Equal(r.stdout, want) {
+			t.Fatalf("exit %d, stdout %q; want exit 0 and %q\n%s", r.code, r.stdout, want, strings.Join(r.stderr, "\n"))
+		}
+		p := r.pushes()
+		if len(p) != 1 || len(p[0]) != 5 || p[0][1] != "--digestfile" || p[0][3] != "id-"+web1 || p[0][4] != web1 {
+			t.Errorf("podman pushes %q, want one push --digestfile <file> id-%s %s", p, web1, web1)
+		}
+	})
+
+	t.Run("Image built before the tip moved is refused", func(t *testing.T) {
+		b := pushSetup(t, "")
+		old := git(t, b.dir, "rev-parse", "HEAD")
+		other := t.TempDir()
+		git(t, other, "clone", "-q", git(t, b.dir, "remote", "get-url", "origin"), ".")
+		commitFile(t, other, "notes.txt")
+		git(t, other, "push", "-q", "origin", "main")
+		tagged(t, b, web1, old, "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if r.code != 1 || r.pushes() != nil || !slices.Contains(r.stderr, "stead: web1: not pushed: the stead folder differs from the tip of main") {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and web1 refused because the stead folder differs from the tip of main", r.code, r.pushes(), r.stderr)
+		}
+	})
+
+	t.Run("Image built before a change outside the stead folder is pushed", func(t *testing.T) {
+		b := pushSetup(t, "deploy")
+		old := git(t, b.dir, "rev-parse", "HEAD")
+		other := t.TempDir()
+		git(t, other, "clone", "-q", git(t, b.dir, "remote", "get-url", "origin"), ".")
+		commitFile(t, other, "README.md")
+		git(t, other, "push", "-q", "origin", "main")
+		tagged(t, b, web1, old, "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if want := []string{"web1 " + digestOf(web1), ""}; r.code != 0 || !slices.Equal(r.stdout, want) {
+			t.Errorf("exit %d, stdout %q; want exit 0 and %q\n%s", r.code, r.stdout, want, strings.Join(r.stderr, "\n"))
+		}
+	})
+
+	t.Run("label that starts with a dash", func(t *testing.T) {
+		b := pushSetup(t, "")
+		tagged(t, b, web1, "--output="+filepath.Join(b.out, "diff"), "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if r.code != 1 || r.pushes() != nil || !r.named("web1") {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and web1 named", r.code, r.pushes(), r.stderr)
+		}
+	})
+
+	t.Run("label commit not in the repo", func(t *testing.T) {
+		b := pushSetup(t, "")
+		const gone = "0123456789abcdef0123456789abcdef01234567"
+		tagged(t, b, web1, gone, "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if want := "stead: web1: not pushed: the label commit " + gone + " is not in this repo; fetch it, or build again from the tip"; r.code != 1 || r.pushes() != nil || !slices.Contains(r.stderr, want) {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and %q", r.code, r.pushes(), r.stderr, want)
+		}
+	})
+
+	t.Run("Release branch other than the default", func(t *testing.T) {
+		b := pushSetup(t, "", replace("stead.yml", "release_branch: main", "release_branch: rel"))
+		main := git(t, b.dir, "rev-parse", "HEAD")
+		git(t, b.dir, "checkout", "-q", "-b", "rel")
+		rel := commitFile(t, b.dir, "notes.txt")
+		git(t, b.dir, "push", "-q", "origin", "rel")
+		tagged(t, b, web1, main, "false")
+		tagged(t, b, db1, rel, "false")
+		r := runStead(t, devBin, b, []string{"push"}, nil)
+		if want := []string{"db1 " + digestOf(db1), ""}; r.code != 1 || !slices.Equal(r.stdout, want) || !r.named("web1") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, stdout %q and web1 named", r.code, r.stdout, r.stderr, want)
+		}
+	})
+
+	t.Run("Release branch from origin's HEAD", func(t *testing.T) {
+		b := pushSetup(t, "", replace("stead.yml", "release_branch: main\n", ""))
+		main := git(t, b.dir, "rev-parse", "HEAD")
+		git(t, b.dir, "checkout", "-q", "-b", "rel")
+		rel := commitFile(t, b.dir, "notes.txt")
+		git(t, b.dir, "push", "-q", "origin", "rel")
+		git(t, git(t, b.dir, "remote", "get-url", "origin"), "symbolic-ref", "HEAD", "refs/heads/rel")
+		tagged(t, b, web1, main, "false")
+		tagged(t, b, db1, rel, "false")
+		r := runStead(t, devBin, b, []string{"push"}, nil)
+		if want := []string{"db1 " + digestOf(db1), ""}; r.code != 1 || !slices.Equal(r.stdout, want) || !r.named("web1") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, stdout %q and web1 named", r.code, r.stdout, r.stderr, want)
+		}
+	})
+
+	t.Run("Origin names no default branch", func(t *testing.T) {
+		b := pushSetup(t, "")
+		git(t, git(t, b.dir, "remote", "get-url", "origin"), "symbolic-ref", "HEAD", "refs/heads/none")
+		tagged(t, b, web1, git(t, b.dir, "rev-parse", "HEAD"), "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		said := slices.ContainsFunc(r.stderr, func(l string) bool { return strings.Contains(l, "origin's HEAD names no branch") })
+		if r.code != 1 || r.pushes() != nil || !said {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and a line saying origin's HEAD names no branch", r.code, r.pushes(), r.stderr)
+		}
+	})
+
+	t.Run("Branch that names itself the release branch", func(t *testing.T) {
+		b := pushSetup(t, "")
+		git(t, b.dir, "checkout", "-q", "-b", "topic")
+		replace("stead.yml", "release_branch: main", "release_branch: topic")(t, b.dir)
+		tagged(t, b, web1, commitNext(t, b.dir, "-a"), "false")
+		git(t, b.dir, "push", "-q", "origin", "topic")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if r.code != 1 || r.pushes() != nil || !r.named("web1") {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and web1 named", r.code, r.pushes(), r.stderr)
+		}
+	})
+
+	t.Run("Tag named like the release branch", func(t *testing.T) {
+		b := pushSetup(t, "", replace("stead.yml", "release_branch: main", "release_branch: rel"))
+		main := git(t, b.dir, "rev-parse", "HEAD")
+		git(t, b.dir, "checkout", "-q", "-b", "rel")
+		rel := commitFile(t, b.dir, "notes.txt")
+		git(t, b.dir, "push", "-q", "origin", "rel")
+		git(t, b.dir, "push", "-q", "origin", main+":refs/tags/rel")
+		tagged(t, b, db1, rel, "false")
+		r := runStead(t, devBin, b, []string{"push", "db"}, nil)
+		if want := []string{"db1 " + digestOf(db1), ""}; r.code != 0 || !slices.Equal(r.stdout, want) {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0 and %q", r.code, r.stdout, r.stderr, want)
+		}
+	})
+
+	t.Run("Tag named like the default branch", func(t *testing.T) {
+		b := pushSetup(t, "")
+		main := git(t, b.dir, "rev-parse", "HEAD")
+		git(t, b.dir, "checkout", "-q", "-b", "topic")
+		replace("stead.yml", "release_branch: main", "release_branch: topic")(t, b.dir)
+		topic := commitNext(t, b.dir, "-a")
+		git(t, b.dir, "push", "-q", "origin", "topic", "topic:refs/tags/main")
+		tagged(t, b, web1, topic, "false")
+		tagged(t, b, db1, main, "false")
+		r := runStead(t, devBin, b, []string{"push"}, nil)
+		if want := []string{"db1 " + digestOf(db1), ""}; r.code != 1 || !slices.Equal(r.stdout, want) || !r.named("web1") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, stdout %q and web1 named", r.code, r.stdout, r.stderr, want)
+		}
+	})
+
+	t.Run("Test host pushes from a branch commit", func(t *testing.T) {
+		b := pushSetup(t, "")
+		git(t, b.dir, "checkout", "-q", "-b", "topic")
+		tagged(t, b, web1Test, commitFile(t, b.dir, "notes.txt"), "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1-test"}, nil)
+		if want := []string{"web1-test " + digestOf(web1Test), ""}; r.code != 0 || !slices.Equal(r.stdout, want) {
+			t.Errorf("exit %d, stdout %q; want exit 0 and %q\n%s", r.code, r.stdout, want, strings.Join(r.stderr, "\n"))
+		}
+	})
+
+	t.Run("test_host set only on a branch", func(t *testing.T) {
+		b := pushSetup(t, "")
+		git(t, b.dir, "checkout", "-q", "-b", "topic")
+		replace("hosts/web1/host.yml", "image: web\n", "image: web\ntest_host: true\n")(t, b.dir)
+		tagged(t, b, web1, commitNext(t, b.dir, "-a"), "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if r.code != 1 || r.pushes() != nil || !r.named("web1") {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and web1 named", r.code, r.pushes(), r.stderr)
+		}
+	})
+
+	t.Run("stead repo in a folder of the git repo", func(t *testing.T) {
+		b := pushSetup(t, "deploy")
+		git(t, b.dir, "checkout", "-q", "-b", "topic")
+		tagged(t, b, web1Test, commitFile(t, b.dir, "notes.txt"), "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1-test"}, nil)
+		if want := []string{"web1-test " + digestOf(web1Test), ""}; r.code != 0 || !slices.Equal(r.stdout, want) {
+			t.Errorf("exit %d, stdout %q; want exit 0 and %q\n%s", r.code, r.stdout, want, strings.Join(r.stderr, "\n"))
+		}
+	})
+
+	t.Run("Test host image with no revision label", func(t *testing.T) {
+		b := pushSetup(t, "")
+		tagged(t, b, web1Test, "", "false")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1-test"}, nil)
+		if r.code != 1 || r.pushes() != nil || !r.named("web1-test") {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and web1-test named", r.code, r.pushes(), r.stderr)
+		}
+	})
+
+	t.Run("CLI built from a changed checkout", func(t *testing.T) {
+		b := pushSetup(t, "")
+		tip := git(t, b.dir, "rev-parse", "HEAD")
+		tagged(t, b, web1, tip, "true")
+		tagged(t, b, web1Test, tip, "true")
+		r := runStead(t, devBin, b, []string{"push", "web"}, nil)
+		both := slices.ContainsFunc(r.stderr, func(l string) bool {
+			return strings.HasPrefix(l, "stead: web1: not pushed: ") && strings.Contains(l, "uncommitted") && strings.Contains(l, "untracked")
+		})
+		if want := []string{"web1-test " + digestOf(web1Test), ""}; r.code != 1 || !slices.Equal(r.stdout, want) || !both {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, stdout %q and web1 refused for uncommitted changes or untracked files", r.code, r.stdout, r.stderr, want)
+		}
+	})
+
+	t.Run("Image without the stead.cli.modified label", func(t *testing.T) {
+		b := pushSetup(t, "")
+		tagged(t, b, web1, git(t, b.dir, "rev-parse", "HEAD"), "")
+		r := runStead(t, devBin, b, []string{"push", "web", "web1"}, nil)
+		if r.code != 1 || r.pushes() != nil || !r.named("web1") {
+			t.Errorf("exit %d, podman pushes %q, stderr %q; want exit 1, no push and web1 named", r.code, r.pushes(), r.stderr)
+		}
+	})
+
+	t.Run("Image with no hosts", func(t *testing.T) {
+		b := pushSetup(t, "", remove("hosts/db1"))
+		r := runStead(t, devBin, b, []string{"push", "db"}, nil)
+		said := slices.ContainsFunc(r.stderr, func(l string) bool { return strings.Contains(l, "no hosts") })
+		if r.code != 1 || !said {
+			t.Errorf("exit %d, stderr %q; want exit 1 and a line saying db has no hosts", r.code, r.stderr)
+		}
+	})
+
+	t.Run("Host with no image", func(t *testing.T) {
+		b := pushSetup(t, "")
+		tagged(t, b, web1Test, git(t, b.dir, "rev-parse", "HEAD"), "false")
+		r := runStead(t, devBin, b, []string{"push", "web"}, nil)
+		if want := []string{"web1-test " + digestOf(web1Test), ""}; r.code != 1 || !slices.Equal(r.stdout, want) || !r.named("web1") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, stdout %q and web1 named", r.code, r.stdout, r.stderr, want)
+		}
+	})
+}
+
+func TestInstall(t *testing.T) {
+	release := replace("stead.yml", "version: 0.1.0", "version: 9.9.9")
+	has := func(lines []string, s string) bool {
+		return slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, s) })
+	}
+
+	t.Run("Install builds only its host", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		r := runStead(t, relBin, b, []string{"install", "web1"}, nil)
+		if want := []string{webShared, web1}; r.code != 0 || !slices.Equal(r.tags(), want) {
+			t.Fatalf("exit %d, podman built %q; want exit 0 and %q\n%s", r.code, r.tags(), want, strings.Join(r.stderr, "\n"))
+		}
+		if want := []string{"rmi", "--ignore", web1, web1Test}; !slices.Equal(r.podman[0], want) {
+			t.Errorf("podman ran %q first, want %q", r.podman[0], want)
+		}
+		if p := r.pushes(); len(p) != 1 || p[0][4] != web1 || !slices.Contains(r.stdout, "web1 "+digestOf(web1)) {
+			t.Errorf("podman pushes %q, stdout %q; want one push of %s and its digest", p, r.stdout, web1)
+		}
+	})
+
+	t.Run("Install steps for a private registry", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		r := runStead(t, relBin, b, []string{"install", "db1"}, nil)
+		if r.code != 0 || !slices.Contains(r.stdout, "    podman login --authfile /etc/ostree/auth.json registry.example.com") ||
+			!has(r.stdout, "podman run --rm --authfile /etc/ostree/auth.json --privileged") || !has(r.stdout, "--target-imgref "+db1) {
+			t.Errorf("exit %d, stdout:\n%s\nwant exit 0, the podman login step and podman run with --authfile", r.code, strings.Join(r.stdout, "\n"))
+		}
+	})
+
+	t.Run("Install steps for a public registry", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		r := runStead(t, relBin, b, []string{"install", "web1"}, nil)
+		if r.code != 0 || has(r.stdout, "podman login") || has(r.stdout, "--authfile") || !has(r.stdout, "podman run --rm --privileged") {
+			t.Errorf("exit %d, stdout:\n%s\nwant exit 0, podman run and no registry login", r.code, strings.Join(r.stdout, "\n"))
+		}
+	})
+
+	t.Run("Install from a commit whose stead folder differs from the tip", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		write("README.md", "changed\n")(t, b.dir)
+		commitNext(t, b.dir, "-a")
+		r := runStead(t, relBin, b, []string{"install", "web1"}, nil)
+		if r.code != 1 || r.podman != nil || has(r.stdout, "podman run") {
+			t.Errorf("exit %d, podman ran %q, stdout:\n%s\nwant exit 1, no podman command and no steps", r.code, r.podman, strings.Join(r.stdout, "\n"))
+		}
+	})
+
+	t.Run("Install a test host from a branch commit", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		git(t, b.dir, "checkout", "-q", "-b", "topic")
+		commitFile(t, b.dir, "notes.txt")
+		r := runStead(t, relBin, b, []string{"install", "web1-test"}, nil)
+		if r.code != 0 || !has(r.stdout, "--target-imgref "+web1Test) {
+			t.Errorf("exit %d, stdout:\n%s\nwant exit 0 and the install steps\n%s", r.code, strings.Join(r.stdout, "\n"), strings.Join(r.stderr, "\n"))
+		}
+	})
+
+	t.Run("Install on a machine with another SSH host key", func(t *testing.T) {
+		const db1Key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F"
+		const otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu/XRV//HL7LRji1wEWTgC8uDU0xhYe7N7IjEX"
+		b := pushSetup(t, "", release, replace("hosts/db1/host.yml", db1Key, db1Key+" root@db1"))
+		r := runStead(t, relBin, b, []string{"install", "db1"}, nil)
+		var step []string
+		on := false
+		for _, l := range r.stdout {
+			if strings.HasPrefix(l, "2. ") || strings.HasPrefix(l, "3. ") {
+				on = strings.HasPrefix(l, "2. ")
+			} else if s, ok := strings.CutPrefix(l, "    "); ok && on {
+				step = append(step, s)
+			}
+		}
+		// Runs the printed step 2 under bash, with the machine's files and podman in a temp dir.
+		runStep := func(hostKey string) (string, error) {
+			m := t.TempDir()
+			write("ssh_host_ed25519_key.pub", hostKey+" root@db1\n")(t, m)
+			write("authorized_keys", otherKey+" admin\n")(t, m)
+			write("podman", "#!/bin/sh\necho podman ran\n")(t, m)
+			if err := os.Chmod(filepath.Join(m, "podman"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s := strings.NewReplacer("/etc/ssh/ssh_host_ed25519_key.pub", m+"/ssh_host_ed25519_key.pub",
+				" /root/.ssh/authorized_keys", " "+m+"/authorized_keys").Replace(strings.Join(step, "\n"))
+			cmd := exec.Command("bash", "-c", s)
+			cmd.Env = append(os.Environ(), "PATH="+m+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		if out, err := runStep(db1Key); r.code != 0 || err != nil || out != "podman ran\n" {
+			t.Errorf("exit %d; step 2 on the machine whose key is ssh_host_key: %v, output %q; want podman run\n%s", r.code, err, out, strings.Join(step, "\n"))
+		}
+		want := "stopped: this machine's SSH host key is not ssh_host_key in hosts/db1/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again\n"
+		if out, err := runStep(otherKey); err == nil || out != want {
+			t.Errorf("step 2 on a machine with another key: %v, output %q; want a failure and %q", err, out, want)
+		}
+	})
+}

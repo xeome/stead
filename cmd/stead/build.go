@@ -16,19 +16,26 @@ import (
 	"github.com/xeome/stead/internal/repo"
 )
 
-func buildImages(names []string) int {
+func buildImages(names []string, only string) (*repo.Repo, int) {
 	const dir = "."
 	src, revision, err := source(dir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stead:", err)
-		return 1
+		return nil, 1
 	}
 	if src != dir {
 		defer os.RemoveAll(src)
 	}
 	r, ok := load(src, dir)
 	if !ok {
-		return 1
+		return nil, 1
+	}
+	if only != "" {
+		if r.Hosts[only] == nil {
+			fmt.Fprintln(os.Stderr, "stead: no host named", only)
+			return nil, 1
+		}
+		names = []string{r.Hosts[only].Image}
 	}
 	if len(names) == 0 {
 		names = slices.Sorted(maps.Keys(r.Images))
@@ -36,14 +43,14 @@ func buildImages(names []string) int {
 	for _, n := range names {
 		if r.Images[n] == nil {
 			fmt.Fprintln(os.Stderr, "stead: no image named", n)
-			return 1
+			return nil, 1
 		}
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
 	if _, err := exec.LookPath("skopeo"); err != nil {
 		fmt.Fprintln(os.Stderr, "stead: skopeo is not on PATH, and stead build pins the app images with it")
-		return 1
+		return nil, 1
 	}
 	l := build.Labels{Revision: revision}
 	var settings []debug.BuildSetting
@@ -53,11 +60,11 @@ func buildImages(names []string) int {
 	l.CLIRevision, l.CLIModified = cliRevision(commit, settings)
 	code := 0
 	for _, n := range names {
-		if !buildImage(r, n, l, src, dir) {
+		if !buildImage(r, n, l, src, dir, only) {
 			code = 1
 		}
 	}
-	return code
+	return r, code
 }
 
 func source(dir string) (src, revision string, err error) {
@@ -125,7 +132,7 @@ func printUnits(who string, units []hostfiles.Unit) {
 	}
 }
 
-func buildImage(r *repo.Repo, name string, l build.Labels, src, dir string) bool {
+func buildImage(r *repo.Repo, name string, l build.Labels, src, dir, only string) bool {
 	img := r.Images[name]
 	var hosts, tags []string
 	for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
@@ -156,6 +163,9 @@ func buildImage(r *repo.Repo, name string, l build.Labels, src, dir string) bool
 	fmt.Println(name+":", tag, id)
 	ok := true
 	for i, h := range hosts {
+		if only != "" && h != only {
+			continue
+		}
 		tree, fails := render.Host(r, h)
 		if !report(fails, src, dir) {
 			fmt.Fprintf(os.Stderr, "stead: host %s: its files fail the check\n", h)

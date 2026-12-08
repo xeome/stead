@@ -27,7 +27,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=smoke GIT_AUTHOR_EMAIL=smoke@example.com
 export GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@example.com
 
-go build -o "$tmp/stead" ./cmd/stead
+# A commit set at build time marks the CLI clean, so uncommitted work here does not make stead push refuse.
+go build -ldflags "-X main.commit=smoke" -o "$tmp/stead" ./cmd/stead
 
 podman run -d --rm --name "$registry" -p 127.0.0.1::5000 docker.io/library/registry:2 >/dev/null
 addr=$(podman port "$registry" 5000/tcp)
@@ -153,6 +154,18 @@ case $(layers "$one") in
 *) fail "host one is not built on the shared image" ;;
 esac
 echo "build-smoke: ok, the images of a good repo"
+
+git clone -q --bare "$repo" "$tmp/origin.git"
+git -C "$repo" remote add origin "$tmp/origin.git"
+if ! (cd "$repo" && "$tmp/stead" push) >"$tmp/pushed" 2>"$tmp/log"; then
+	tail -n 20 "$tmp/log" >&2
+	fail "stead push failed"
+fi
+[ "$(cut -d' ' -f1 "$tmp/pushed" | tr '\n' ' ')" = "one two " ] || fail "stead push printed: $(cat "$tmp/pushed")"
+while read -r host digest; do
+	[ "$digest" = "$(skopeo inspect --format '{{.Digest}}' "docker://$addr/stead/app:$host")" ] || fail "host $host: stead push printed $digest, and the registry holds another digest"
+done <"$tmp/pushed"
+echo "build-smoke: ok, stead push"
 
 mkdir -p "$repo/hosts/two/rootfs/etc/systemd/system"
 printf '[Service]\nExecStart=/usr/bin/true\nBogus=1\n' >"$repo/hosts/two/rootfs/etc/systemd/system/bad.service"

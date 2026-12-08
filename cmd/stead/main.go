@@ -69,7 +69,7 @@ func cliVersion() string {
 
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: stead check [--fix] [dir] | stead build [image...] | stead secret edit <host> <name> | stead version")
+		fmt.Fprintln(os.Stderr, "usage: stead check [--fix] [dir] | stead build [image...] | stead push [image [host...]] | stead install <host> | stead secret edit <host> <name> | stead version")
 	}
 	flag.Parse()
 	switch flag.Arg(0) {
@@ -78,7 +78,16 @@ func main() {
 	case "check":
 		os.Exit(check(flag.Args()[1:]))
 	case "build":
-		os.Exit(buildImages(flag.Args()[1:]))
+		_, code := buildImages(flag.Args()[1:], "")
+		os.Exit(code)
+	case "push":
+		os.Exit(push(flag.Args()[1:]))
+	case "install":
+		if flag.NArg() != 2 {
+			flag.Usage()
+			os.Exit(2)
+		}
+		os.Exit(install(flag.Arg(1)))
 	case "secret":
 		if flag.NArg() != 4 || flag.Arg(1) != "edit" {
 			flag.Usage()

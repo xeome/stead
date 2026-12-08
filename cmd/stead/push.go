@@ -1,0 +1,257 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/xeome/stead/internal/hostfiles"
+	"github.com/xeome/stead/internal/repo"
+)
+
+func push(args []string) int {
+	r, ok := load(".", ".")
+	if !ok {
+		return 1
+	}
+	hosts, err := pushHosts(r, args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "stead:", err)
+		return 1
+	}
+	branch, tip, err := releaseTip()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "stead:", err)
+		return 1
+	}
+	return pushTo(r, hosts, branch, tip)
+}
+
+func pushHosts(r *repo.Repo, args []string) ([]string, error) {
+	all := slices.Sorted(maps.Keys(r.Hosts))
+	if len(args) == 0 {
+		return all, nil
+	}
+	img := args[0]
+	if r.Images[img] == nil {
+		return nil, fmt.Errorf("no image named %s", img)
+	}
+	if len(args) == 1 {
+		hosts := slices.DeleteFunc(all, func(h string) bool { return r.Hosts[h].Image != img })
+		if len(hosts) == 0 {
+			return nil, fmt.Errorf("image %s has no hosts", img)
+		}
+		return hosts, nil
+	}
+	for _, h := range args[1:] {
+		if r.Hosts[h] == nil || r.Hosts[h].Image != img {
+			return nil, fmt.Errorf("image %s has no host named %s", img, h)
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(args[1:]))), nil
+}
+
+func pushTo(r *repo.Repo, hosts []string, branch, tip string) int {
+	code := 0
+	for _, h := range hosts {
+		digest, why := pushHost(h, r.Images[r.Hosts[h].Image].Address+":"+h, branch, tip)
+		if why != "" {
+			fmt.Fprintf(os.Stderr, "stead: %s: not pushed: %s\n", h, why)
+			code = 1
+			continue
+		}
+		fmt.Println(h, digest)
+	}
+	return code
+}
+
+// releaseTip reads release_branch from stead.yml at the tip of origin's default branch,
+// never in the checkout, so that a branch cannot name itself the release branch.
+func releaseTip() (branch, tip string, err error) {
+	out, err := exec.Command("git", "ls-remote", "--symref", "origin", "HEAD").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("git ls-remote --symref origin HEAD: %w", err)
+	}
+	var def string
+	for _, l := range strings.Split(string(out), "\n") {
+		if ref, ok := strings.CutPrefix(l, "ref: refs/heads/"); ok {
+			def, _, _ = strings.Cut(ref, "\t")
+			break
+		}
+	}
+	if def == "" {
+		return "", "", errors.New("origin's HEAD names no branch; point it at the release branch (for a bare repo, git symbolic-ref HEAD refs/heads/<branch>; on a forge, its default-branch setting)")
+	}
+	tip, err = fetchTip(def, "refs/stead/default")
+	if err != nil {
+		return "", "", err
+	}
+	var s struct {
+		ReleaseBranch string `yaml:"release_branch"`
+	}
+	// The ./ makes the path relative to the stead repo, which can be a folder of the git repo.
+	if y, err := exec.Command("git", "show", tip+":./stead.yml").Output(); err == nil {
+		if err := yaml.Unmarshal(y, &s); err != nil {
+			return "", "", fmt.Errorf("stead.yml at the tip of %s on origin: %w", def, err)
+		}
+	}
+	if s.ReleaseBranch == "" || s.ReleaseBranch == def {
+		return def, tip, nil
+	}
+	tip, err = fetchTip(s.ReleaseBranch, "refs/stead/release")
+	return s.ReleaseBranch, tip, err
+}
+
+// The full refspec keeps a tag named like the branch from taking its place.
+func fetchTip(branch, ref string) (string, error) {
+	fetch := exec.Command("git", "fetch", "-q", "origin", "--", "+refs/heads/"+branch+":"+ref)
+	fetch.Stdout, fetch.Stderr = os.Stderr, os.Stderr
+	if err := fetch.Run(); err != nil {
+		return "", fmt.Errorf("git fetch origin %s: %w", branch, err)
+	}
+	tip, err := exec.Command("git", "rev-parse", "--verify", ref+"^{commit}").Output()
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse %s: %w", ref, err)
+	}
+	return strings.TrimSpace(string(tip)), nil
+}
+
+func pushHost(host, tag, branch, tip string) (digest, why string) {
+	inspect := exec.Command("podman", "image", "inspect", tag)
+	inspect.Stderr = os.Stderr
+	out, err := inspect.Output()
+	if err != nil {
+		return "", "no image " + tag + ": stead build makes it"
+	}
+	var imgs []struct {
+		ID     string `json:"Id"`
+		Labels map[string]string
+	}
+	if err := json.Unmarshal(out, &imgs); err != nil || len(imgs) != 1 {
+		return "", fmt.Sprintf("podman image inspect %s: want one image, got %q", tag, out)
+	}
+	img := imgs[0]
+	test := testHost(tip, host)
+	revision := img.Labels["org.opencontainers.image.revision"]
+	switch {
+	case revision == "":
+		return "", "the image has no revision label, because it was built from a git tree with changes"
+	case test:
+	case img.Labels["stead.cli.modified"] == "true":
+		return "", "the stead CLI that built it was built from a checkout with uncommitted changes or untracked files"
+	case img.Labels["stead.cli.modified"] != "false":
+		return "", "the image has no stead.cli.modified=\"false\" label, so the stead CLI that built it may have had uncommitted changes or untracked files"
+	default:
+		if why := differsFromTip(revision, tip, branch); why != "" {
+			return "", why
+		}
+	}
+	f, err := os.CreateTemp("", "stead-digest")
+	if err != nil {
+		return "", err.Error()
+	}
+	f.Close()
+	defer os.Remove(f.Name())
+	if err := podman("push", "--digestfile", f.Name(), img.ID, tag); err != nil {
+		return "", "podman push: " + err.Error()
+	}
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		return "", err.Error()
+	}
+	return strings.TrimSpace(string(b)), ""
+}
+
+// --end-of-options keeps a label that starts with - from being an option.
+func differsFromTip(rev, tip, branch string) string {
+	err := exec.Command("git", "diff", "--quiet", "--end-of-options", rev, tip, "--", ".").Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return "the stead folder differs from the tip of " + branch
+	}
+	return "the label commit " + rev + " is not in this repo; fetch it, or build again from the tip"
+}
+
+// testHost reads test_host from host.yml at the tip of the release branch, never in the
+// checkout, so that a branch cannot make its own host a test host. The ./ makes the path
+// relative to the stead repo, which can be a folder of the git repo.
+func testHost(tip, host string) bool {
+	out, err := exec.Command("git", "show", tip+":./hosts/"+host+"/host.yml").Output()
+	if err != nil {
+		return false
+	}
+	var f struct {
+		TestHost bool `yaml:"test_host"`
+	}
+	return yaml.Unmarshal(out, &f) == nil && f.TestHost
+}
+
+func install(host string) int {
+	branch, tip, err := releaseTip()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "stead:", err)
+		return 1
+	}
+	// Refuse before the build, which takes minutes, what push would refuse after it.
+	if !testHost(tip, host) {
+		if why := differsFromTip("HEAD", tip, branch); why != "" {
+			fmt.Fprintf(os.Stderr, "stead: %s: not installed: %s\n", host, why)
+			return 1
+		}
+	}
+	r, code := buildImages(nil, host)
+	if code != 0 || pushTo(r, []string{host}, branch, tip) != 0 {
+		return 1
+	}
+	h := r.Hosts[host]
+	img := r.Images[h.Image]
+	ref := img.Address + ":" + host
+	var steps []string
+	authfile := ""
+	if !img.Public {
+		authfile = " --authfile /etc/ostree/auth.json"
+		steps = append(steps, "Log in to the registry. podman asks for the username and the password. bootc reads the login from this file for the app images:\n"+
+			"    podman login --authfile /etc/ostree/auth.json "+hostfiles.Registry(img.Address))
+	}
+	// The secrets are encrypted to ssh_host_key and step 3 keeps this machine's key, so another key boots a host that cannot read its secrets.
+	stops, check := "So it stops unless /root/.ssh/authorized_keys holds a key without command=:\n", "    if"
+	if h.SSHHostKey != "" {
+		stops = "So it stops unless this machine's SSH host key is ssh_host_key and /root/.ssh/authorized_keys holds a key without command=:\n"
+		check = "    if ! grep -qF '" + h.SSHHostKey + "' /etc/ssh/ssh_host_ed25519_key.pub; then\n" +
+			"      echo \"stopped: this machine's SSH host key is not ssh_host_key in hosts/" + host + "/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again\"; false\n" +
+			"    elif"
+	}
+	steps = append(steps, "Install "+ref+" over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. "+stops+
+		check+" grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then\n"+
+		"      podman run --rm"+authfile+" --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target "+ref+
+		" bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref "+ref+"\n"+
+		"    else\n"+
+		"      echo \"stopped: copy the keys of the user you log in as, then run this step again: install -D -m 600 ~<user>/.ssh/authorized_keys /root/.ssh/authorized_keys\"; false\n"+
+		"    fi")
+	steps = append(steps, "Copy this system's SSH host key into the new system, so that the host keeps the key that ssh_host_key holds:\n"+
+		"    o=$(grep -l '[:/]"+strings.ReplaceAll(ref, ".", `\.`)+"$' /ostree/deploy/default/deploy/*.origin) && install -m 600 /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub \"${o%.origin}/etc/ssh/\"")
+	if img.Public {
+		steps = append(steps, "Reboot:\n    reboot")
+	} else {
+		steps = append(steps, "Remove the registry login from the old system, then reboot:\n    rm -f /etc/ostree/auth.json && reboot")
+	}
+	steps = append(steps, "After the reboot, log in as root@"+h.Hostname+". Check that /boot is not an automount: the line this prints must not hold autofs. If it does, the host drops every update silently and needs a fix by hand:\n"+
+		"    grep \" /boot \" /proc/self/mountinfo\n"+
+		"If bootloader-update.service failed, because the disk has an EFI partition the host does not boot from, mask it:\n"+
+		"    systemctl mask bootloader-update.service")
+	fmt.Printf("Run these steps as root on the machine that becomes %s:\n", host)
+	for i, s := range steps {
+		fmt.Printf("%d. %s\n", i+1, s)
+	}
+	return 0
+}
