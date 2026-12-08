@@ -511,6 +511,8 @@ func TestWrite(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := map[string]os.FileMode{
+			"etc/subgid": 0o644,
+			"etc/subuid": 0o644,
 			"usr/lib/greenboot/red.d/50-stead-bad-digest.sh":                          0o755,
 			"usr/lib/greenboot/red.d/60-stead-alert.sh":                               0o755,
 			"usr/lib/stead/registry":                                                  0o644,
@@ -624,4 +626,34 @@ func TestShutdownDropIn(t *testing.T) {
 	if want := []string{"[Unit]Conflicts=final.target", "[Unit]Before=final.target"}; !slices.Equal(got, want) {
 		t.Errorf("drop-in holds %q, want %q", got, want)
 	}
+}
+
+func TestSubordinateIDs(t *testing.T) {
+	t.Run("Apps get subordinate IDs", func(t *testing.T) {
+		dir := t.TempDir()
+		if _, _, err := Write(dir, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+		for _, rel := range []string{"etc/subuid", "etc/subgid"} {
+			if got, want := readFile(t, filepath.Join(dir, rel)), "containers:2147483647:2147483648\n"; got != want {
+				t.Errorf("%s holds %q, want %q", rel, got, want)
+			}
+		}
+	})
+}
+
+func TestHostKeyLabel(t *testing.T) {
+	t.Run("Host key is relabelled at boot", func(t *testing.T) {
+		dir := t.TempDir()
+		if _, _, err := Write(dir, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"z", "/etc/ssh/ssh_host_ed25519_key", "0600", "root", "root", "-"}
+		for _, line := range strings.Split(readFile(t, filepath.Join(dir, "usr/lib/tmpfiles.d/stead.conf")), "\n") {
+			if slices.Equal(strings.Fields(line), want) {
+				return
+			}
+		}
+		t.Errorf("tmpfiles.d/stead.conf has no line %q", strings.Join(want, " "))
+	})
 }

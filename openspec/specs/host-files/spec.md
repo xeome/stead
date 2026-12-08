@@ -1,7 +1,7 @@
 # host-files Specification
 
 ## Purpose
-Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key and the registry login. stead writes them into the build context of each image and switches them on by the image's and the host's data.
+Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key, the registry login, the subordinate IDs that apps run in and a boot-time relabel of the host's SSH key. stead writes them into the build context of each image and switches them on by the image's and the host's data.
 
 ## Requirements
 ### Requirement: Updater
@@ -50,6 +50,20 @@ When the secrets include `registry.env`, the secrets unit SHALL write `/run/ostr
 #### Scenario: Registry with a port
 - **WHEN** the image's `address` is `registry.example.com:5000/stead/web` and `registry.env` holds `REGISTRY_USER=bot` and `REGISTRY_TOKEN=a b$(touch /tmp/pwned)`
 - **THEN** `/run/ostree/auth.json` holds the login `bot:a b$(touch /tmp/pwned)` for `registry.example.com:5000`, and `/tmp/pwned` does not exist
+
+### Requirement: Subordinate IDs
+The image's `/etc/subuid` and `/etc/subgid` SHALL each hold the line `containers:2147483647:2147483648`, the range that gives each app with `UserNS=auto` its IDs. A host that edited its own file before it ran an image with this line keeps its file, so it does not get the line.
+
+#### Scenario: Apps get subordinate IDs
+- **WHEN** stead writes the host files of an image
+- **THEN** `/etc/subuid` and `/etc/subgid` each hold the line `containers:2147483647:2147483648`
+
+### Requirement: Host key label
+At each boot the host SHALL relabel `/etc/ssh/ssh_host_ed25519_key` to its default SELinux label and set its mode to 0600 and its owner to root, so that sshd offers a key written into a new deployment before its first boot.
+
+#### Scenario: Host key is relabelled at boot
+- **WHEN** stead writes the host files of an image
+- **THEN** `/usr/lib/tmpfiles.d/stead.conf` holds the line `z /etc/ssh/ssh_host_ed25519_key 0600 root root -`
 
 ### Requirement: Units follow the data
 The image SHALL hold `stead-update.timer` only when its `image.yml` sets `update`, with that value as `OnCalendar` and `Persistent=true`. stead SHALL report each of its units as on or off, with the reason. stead SHALL always report `bootc-fetch-apply-updates.timer` as a unit to disable, with the reason `stead-update replaces it`. stead SHALL NOT write a drop-in for `stead-update.service`: a plugin that the updater waits for ships its own.
