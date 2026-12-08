@@ -1,0 +1,7 @@
+[Unit]
+Description=Alert that %i failed
+
+[Service]
+Type=oneshot
+# %i, not %I: %I unescapes each - of the unit name to /.
+ExecStart=/usr/libexec/stead/unit-failed %i

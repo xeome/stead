@@ -1,0 +1,11 @@
+[Unit]
+Description=Download the image's newest version and reboot into it
+Wants=network-online.target
+After=network-online.target stead-secrets.service greenboot-healthcheck.service
+OnFailure=stead-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/stead/update
+# The reboot that applies the update stops this unit.
+SuccessExitStatus=SIGTERM

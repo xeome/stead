@@ -1,0 +1,70 @@
+# host-files Specification
+
+## Purpose
+Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key and the registry login. stead writes them into the build context of each image and switches them on by the image's and the host's data.
+
+## Requirements
+### Requirement: Updater
+`stead-update.service` SHALL download the newest version of the host's image without queueing it for the next boot, and SHALL then apply exactly the version it downloaded and reboot into it. With no newer version it SHALL change nothing, run no `rpm-ostree cleanup`, and exit 0.
+#### Scenario: Newer image is applied
+- **WHEN** the registry holds a newer image with digest `sha256:3406f0f1…` and `/var/lib/stead/bad-digests` does not list that digest
+- **THEN** the updater runs `bootc upgrade --download-only` and then `bootc upgrade --from-downloaded --apply`
+
+### Requirement: Never-again list
+The updater SHALL NOT apply a downloaded image whose digest is a line of `/var/lib/stead/bad-digests`. It SHALL log the skip, discard the downloaded image with `rpm-ostree cleanup -p` and exit 0, and the host keeps booting its current image. A digest that the list holds more than once is skipped the same way.
+
+#### Scenario: Rolled-back image is skipped
+- **WHEN** the host failed its health checks on `sha256:3406f0f1…`, rolled back, and the updater downloads `sha256:3406f0f1…` again
+- **THEN** the updater does not apply it, runs `rpm-ostree cleanup -p` once and exits 0
+
+### Requirement: Red-boot record
+When a boot fails its health checks, the host SHALL add the digest of the booted image to `/var/lib/stead/bad-digests` as one line and keep every line already there.
+
+#### Scenario: Red boot is recorded
+- **WHEN** `/var/lib/stead/bad-digests` already lists `sha256:eabb646d…` and a boot of `sha256:6db06b24…` fails its health checks
+- **THEN** the file holds exactly `sha256:eabb646d…` and then `sha256:6db06b24…`, each on one line
+
+### Requirement: Alert scripts
+`/usr/libexec/stead/alert <red|warning> <title>` SHALL run each executable in `/usr/lib/stead/alert.d` in name order with both arguments and the text from its own stdin. It SHALL stop a script after 40 seconds, go on when a script fails, and always exit 0. With no script it SHALL only log the alert. A boot that fails its health checks SHALL raise a `red` alert with the last 15 journal lines of `greenboot-healthcheck.service`.
+#### Scenario: One alert script fails
+- **WHEN** `/usr/lib/stead/alert.d` holds `10-bad`, which exits 1, and `20-good`, and a boot fails its health checks
+- **THEN** `20-good` runs after `10-bad` with `red`, a title that starts with the host name and the 15 journal lines, and the alert exits 0
+
+### Requirement: Updater failure alerts
+When `stead-update.service` fails, `stead-alert@stead-update.service.service` SHALL raise a `warning` alert with the unit name as its title and the last 50 journal lines of the unit.
+
+#### Scenario: Updater failure alerts
+- **WHEN** `stead-update.service` fails, its journal holds 60 lines and `/usr/lib/stead/alert.d` holds `20-good`
+- **THEN** `20-good` runs with `warning`, `stead-update.service` and lines 11 to 60 of the journal
+
+### Requirement: Secrets unit
+`stead-secrets.service` SHALL run only when `/usr/share/stead/secrets` holds a file. It SHALL decrypt each `/usr/share/stead/secrets/<name>.env.sops` with the host's SSH key, `/etc/ssh/ssh_host_ed25519_key`, to `/run/stead/secrets/<name>.env`, mode 0600, in a folder of mode 0700. It SHALL NOT wait for the key: without it the unit fails at once.
+
+#### Scenario: App secrets are decrypted
+- **WHEN** `/usr/share/stead/secrets/app.env.sops` holds `TOKEN=s3cret` encrypted for the public key of `/etc/ssh/ssh_host_ed25519_key`
+- **THEN** `/run/stead/secrets/app.env` holds `TOKEN=s3cret` and has mode 0600
+
+### Requirement: Registry login
+When the secrets include `registry.env`, the secrets unit SHALL write `/run/ostree/auth.json`, mode 0600, with one login for the registry of the image's `address`: everything before the first `/`, port included. The login SHALL be `REGISTRY_USER` and `REGISTRY_TOKEN` from `registry.env`, read as text and never run as shell.
+
+#### Scenario: Registry with a port
+- **WHEN** the image's `address` is `registry.example.com:5000/stead/web` and `registry.env` holds `REGISTRY_USER=bot` and `REGISTRY_TOKEN=a b$(touch /tmp/pwned)`
+- **THEN** `/run/ostree/auth.json` holds the login `bot:a b$(touch /tmp/pwned)` for `registry.example.com:5000`, and `/tmp/pwned` does not exist
+
+### Requirement: Units follow the data
+The image SHALL hold `stead-update.timer` only when its `image.yml` sets `update`, with that value as `OnCalendar` and `Persistent=true`. stead SHALL report each of its units as on or off, with the reason. stead SHALL always report `bootc-fetch-apply-updates.timer` as a unit to disable, with the reason `stead-update replaces it`. stead SHALL NOT write a drop-in for `stead-update.service`: a plugin that the updater waits for ships its own.
+
+#### Scenario: Image without an update time
+- **WHEN** `images/db/image.yml` has no `update`
+- **THEN** the image holds no `stead-update.timer`, and stead reports `stead-update.timer` off with `no update time in image.yml` and `stead-secrets.service` on with `on when the host has secrets/`
+
+#### Scenario: Stock update timer is disabled
+- **WHEN** stead writes the host files of an image, with or without `update` in its `image.yml`
+- **THEN** stead reports exactly `bootc-fetch-apply-updates.timer` to disable, with `stead-update replaces it`
+
+### Requirement: File modes
+stead SHALL write each host file that starts with `#!` with mode 0755, each other host file with mode 0644 and each folder with mode 0755, whatever the umask of the build.
+
+#### Scenario: Build under umask 077
+- **WHEN** stead writes the host files under umask 077
+- **THEN** `/usr/libexec/stead/update` has mode 0755 and `/usr/lib/systemd/system/stead-update.service` has mode 0644

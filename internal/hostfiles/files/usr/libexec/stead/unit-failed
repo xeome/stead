@@ -1,0 +1,4 @@
+#!/bin/bash
+R=${STEAD_ROOT:-}
+journalctl -u "$1" -n 50 --no-pager 2>&1 |
+	"$R/usr/libexec/stead/alert" warning "$1"

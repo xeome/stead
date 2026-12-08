@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+R=${STEAD_ROOT:-}
+
+# Download only: a plain reboot never boots what this stages.
+bootc upgrade --download-only
+
+# status.booted.cachedUpdate keeps the digest of an older download, so only
+# status.staged says what the download above left.
+staged=$(bootc status --format=json | python3 -c '
+import json, sys
+staged = json.load(sys.stdin)["status"]["staged"]
+print(staged["image"]["imageDigest"] if staged and staged.get("image") else "")')
+[ -n "$staged" ] || exit 0
+
+# Left staged, a refused image makes greenboot queue a rollback at shutdown.
+# The exec below replaces this shell, so an apply skips the discard. Set only
+# here: with nothing staged, cleanup -p would delete an operator's queued
+# rollback.
+trap 'rpm-ostree cleanup -p' EXIT
+
+if grep -qxF -- "$staged" "$R/var/lib/stead/bad-digests" 2>/dev/null; then
+	echo "stead-update: $staged failed its health checks on this host before, not applying it"
+	exit 0
+fi
+
+# --from-downloaded applies the digest checked above. A plain --apply pulls the
+# tag again, and the registry may hold another image by then.
+exec bootc upgrade --from-downloaded --apply

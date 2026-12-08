@@ -1,0 +1,14 @@
+#!/bin/bash
+# alert <red|warning> <title>, with the detail on stdin.
+# Its callers are hooks that must go on.
+R=${STEAD_ROOT:-}
+detail=$(cat)
+ran=0
+for script in "$R"/usr/lib/stead/alert.d/*; do
+	[ -f "$script" ] && [ -x "$script" ] || continue
+	ran=1
+	timeout -k 5 "${STEAD_ALERT_TIMEOUT:-40}" "$script" "$@" <<<"$detail" ||
+		echo "stead-alert: $script failed or timed out" >&2
+done
+[ "$ran" = 1 ] || echo "stead-alert: no script in alert.d for: $*" >&2
+exit 0

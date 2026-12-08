@@ -1,0 +1,627 @@
+package hostfiles
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The digests in testdata, which is bootc status output saved from a real host.
+const (
+	bootedDigest = "sha256:6db06b249966c9ff1c6589a4cce052722513a41e10e492e74e6022918a5a024f"
+	stagedDigest = "sha256:3406f0f1d309e7cceb22faee99f3bcc70de37bd9f8cca43ec8dc115c5bb23a62"
+	// status.booted.cachedUpdate in staged-after-c.json: an older download that bootc never clears.
+	staleDigest = "sha256:eabb646db86af481a7b8ac37dbb33cb139c536c95f578df1257ba912b551ac3e"
+)
+
+const (
+	updater     = "usr/libexec/stead/update"
+	redRecord   = "usr/lib/greenboot/red.d/50-stead-bad-digest.sh"
+	redAlert    = "usr/lib/greenboot/red.d/60-stead-alert.sh"
+	secrets     = "usr/libexec/stead/secrets"
+	badList     = "var/lib/stead/bad-digests"
+	systemUnits = "usr/lib/systemd/system/"
+)
+
+type host struct {
+	t    *testing.T
+	root string
+	tmp  string
+	env  []string
+}
+
+func newHost(t *testing.T, s Settings) *host {
+	t.Helper()
+	h := &host{t: t, root: t.TempDir(), tmp: t.TempDir()}
+	if _, _, err := Write(h.root, s); err != nil {
+		t.Fatal(err)
+	}
+	h.env = []string{
+		"PATH=" + filepath.Join(h.tmp, "bin") + ":" + os.Getenv("PATH"),
+		"HOME=" + h.tmp,
+		"STEAD_ROOT=" + h.root,
+		"OUT=" + h.tmp,
+	}
+	return h
+}
+
+func (h *host) command(rel string, env ...string) *exec.Cmd {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	h.t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, filepath.Join(h.root, rel))
+	cmd.Env = append(slices.Clone(h.env), env...)
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
+}
+
+func (h *host) run(rel string, env ...string) int {
+	h.t.Helper()
+	out, err := h.command(rel, env...).CombinedOutput()
+	if len(out) > 0 {
+		h.t.Logf("%s: %s", rel, out)
+	}
+	return exitCode(h.t, err)
+}
+
+func exitCode(t *testing.T, err error) int {
+	t.Helper()
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &ee):
+		return ee.ExitCode()
+	}
+	t.Fatal(err)
+	return -1
+}
+
+func (h *host) fakeBootc(before, after string) {
+	h.t.Helper()
+	writeFile(h.t, filepath.Join(h.tmp, "bin/rpm-ostree"), "#!/bin/sh\necho \"$*\" >>\"$OUT/rpm-ostree.log\"\n", 0o755)
+	os.Remove(filepath.Join(h.tmp, "rpm-ostree.log"))
+	writeFile(h.t, filepath.Join(h.tmp, "bin/bootc"), `#!/bin/sh
+echo "$*" >>"$OUT/bootc.log"
+case "$*" in
+"status --format=json")
+	if grep -qx "upgrade --download-only" "$OUT/bootc.log"; then
+		cat "$BOOTC_AFTER"
+	else
+		cat "$BOOTC_BEFORE"
+	fi
+	;;
+"upgrade --download-only" | "upgrade --from-downloaded --apply") ;;
+*)
+	echo "fake bootc: unexpected: $*" >&2
+	exit 64
+	;;
+esac
+`, 0o755)
+	os.Remove(filepath.Join(h.tmp, "bootc.log"))
+	for i, p := range []string{before, after} {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.env = append(h.env, []string{"BOOTC_BEFORE=", "BOOTC_AFTER="}[i]+abs)
+	}
+}
+
+func (h *host) bootcCalls() []string {
+	h.t.Helper()
+	return strings.Split(strings.TrimSuffix(readFile(h.t, filepath.Join(h.tmp, "bootc.log")), "\n"), "\n")
+}
+
+func (h *host) rpmOstreeCalls() []string {
+	h.t.Helper()
+	b, err := os.ReadFile(filepath.Join(h.tmp, "rpm-ostree.log"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		h.t.Fatal(err)
+	}
+	return strings.Split(string(b), "\n")[:strings.Count(string(b), "\n")]
+}
+
+func afterApply(t *testing.T) string {
+	t.Helper()
+	var st map[string]any
+	if err := json.Unmarshal([]byte(readFile(t, "testdata/staged-after-c.json")), &st); err != nil {
+		t.Fatal(err)
+	}
+	status := st["status"].(map[string]any)
+	status["booted"], status["staged"] = status["staged"], nil
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "status.json")
+	writeFile(t, p, string(b), 0o644)
+	return p
+}
+
+func writeFile(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func perm(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestUpdater(t *testing.T) {
+	const (
+		download = "upgrade --download-only"
+		status   = "status --format=json"
+		apply    = "upgrade --from-downloaded --apply"
+		discard  = "cleanup -p"
+	)
+	tests := []struct {
+		name          string
+		after         string
+		listed        []string
+		want          []string
+		wantRpmOstree []string
+	}{
+		{"Newer image is applied", "staged-after-c.json", []string{staleDigest}, []string{download, status, apply}, nil},
+		{"Listed digest is not applied", "staged-after-c.json", []string{stagedDigest}, []string{download, status}, []string{discard}},
+		{"Digest listed twice is not applied", "staged-after-c.json", []string{stagedDigest, stagedDigest}, []string{download, status}, []string{discard}},
+		{"No newer image", "staged-null.json", nil, []string{download, status}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, Settings{})
+			if tc.listed != nil {
+				writeFile(t, filepath.Join(h.root, badList), strings.Join(tc.listed, "\n")+"\n", 0o644)
+			}
+			h.fakeBootc("testdata/staged-null.json", "testdata/"+tc.after)
+			if code := h.run(updater); code != 0 {
+				t.Errorf("updater exits %d, want 0", code)
+			}
+			if got := h.bootcCalls(); !slices.Equal(got, tc.want) {
+				t.Errorf("bootc calls %q, want %q", got, tc.want)
+			}
+			if got := h.rpmOstreeCalls(); !slices.Equal(got, tc.wantRpmOstree) {
+				t.Errorf("rpm-ostree calls %q, want %q", got, tc.wantRpmOstree)
+			}
+		})
+	}
+
+	t.Run("Rolled-back image is skipped", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		red := afterApply(t)
+		h.fakeBootc(red, red)
+		if code := h.run(redRecord); code != 0 {
+			t.Fatalf("red.d record exits %d, want 0", code)
+		}
+		h.fakeBootc("testdata/staged-null.json", "testdata/staged-after-c.json")
+		if code := h.run(updater); code != 0 {
+			t.Errorf("updater exits %d, want 0", code)
+		}
+		if got, want := h.bootcCalls(), []string{download, status}; !slices.Equal(got, want) {
+			t.Errorf("bootc calls %q, want %q", got, want)
+		}
+		if got, want := h.rpmOstreeCalls(), []string{discard}; !slices.Equal(got, want) {
+			t.Errorf("rpm-ostree calls %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRedBootRecord(t *testing.T) {
+	t.Run("Red boot is recorded", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		list := filepath.Join(h.root, badList)
+		writeFile(t, list, staleDigest+"\n", 0o644)
+		h.fakeBootc("testdata/staged-null.json", "testdata/staged-null.json")
+		if code := h.run(redRecord); code != 0 {
+			t.Fatalf("red.d record exits %d, want 0", code)
+		}
+		if got, want := readFile(t, list), staleDigest+"\n"+bootedDigest+"\n"; got != want {
+			t.Errorf("bad-digests holds %q, want %q", got, want)
+		}
+	})
+}
+
+func TestAlert(t *testing.T) {
+	const journalctl = `#!/bin/sh
+n=20 unit=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-n) n=$2 && shift ;;
+	-u) unit=$2 && shift ;;
+	esac
+	shift
+done
+[ "$unit" = greenboot-healthcheck.service ] || exit 0
+seq 1 20 | sed 's/^/health check line /' | tail -n "$n"
+`
+	const good = `#!/bin/sh
+echo 20-good >>"$OUT/order"
+printf '%s\n' "$@" >"$OUT/args"
+cat >"$OUT/detail"
+`
+	var last15 strings.Builder
+	for i := 6; i <= 20; i++ {
+		fmt.Fprintf(&last15, "health check line %d\n", i)
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		bad  string
+		env  []string
+	}{
+		{"One alert script fails", "exit 1", nil},
+		{"One alert script hangs", "exec sleep 60", []string{"STEAD_ALERT_TIMEOUT=1"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, Settings{})
+			writeFile(t, filepath.Join(h.tmp, "bin/journalctl"), journalctl, 0o755)
+			alertD := filepath.Join(h.root, "usr/lib/stead/alert.d")
+			writeFile(t, filepath.Join(alertD, "10-bad"), "#!/bin/sh\necho 10-bad >>\"$OUT/order\"\n"+tc.bad+"\n", 0o755)
+			writeFile(t, filepath.Join(alertD, "20-good"), good, 0o755)
+
+			start := time.Now()
+			if code := h.run(redAlert, tc.env...); code != 0 {
+				t.Errorf("red.d alert exits %d, want 0", code)
+			}
+			if d := time.Since(start); d > 20*time.Second {
+				t.Errorf("red.d alert took %v", d)
+			}
+			if got, want := readFile(t, filepath.Join(h.tmp, "order")), "10-bad\n20-good\n"; got != want {
+				t.Errorf("scripts ran as %q, want %q", got, want)
+			}
+			args := strings.Split(strings.TrimSuffix(readFile(t, filepath.Join(h.tmp, "args")), "\n"), "\n")
+			if len(args) != 2 || args[0] != "red" || !strings.HasPrefix(args[1], hostname+": ") {
+				t.Errorf("20-good got arguments %q, want red and a title that starts with %q", args, hostname+": ")
+			}
+			if got := readFile(t, filepath.Join(h.tmp, "detail")); got != last15.String() {
+				t.Errorf("20-good got detail %q, want %q", got, last15.String())
+			}
+		})
+	}
+
+	t.Run("No alert script", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		writeFile(t, filepath.Join(h.tmp, "bin/journalctl"), journalctl, 0o755)
+		if code := h.run(redAlert); code != 0 {
+			t.Errorf("red.d alert exits %d, want 0", code)
+		}
+	})
+}
+
+func TestUpdaterFailureAlerts(t *testing.T) {
+	const journalctl = `#!/bin/sh
+n=60 unit=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-n) n=$2 && shift ;;
+	-u) unit=$2 && shift ;;
+	esac
+	shift
+done
+[ "$unit" = stead-update.service ] || exit 0
+seq 1 60 | sed 's/^/updater line /' | tail -n "$n"
+`
+	const good = `#!/bin/sh
+printf '%s\n' "$@" >"$OUT/args"
+cat >"$OUT/detail"
+`
+	t.Run("Updater failure alerts", func(t *testing.T) {
+		h := newHost(t, Settings{})
+
+		section, onFailure := "", ""
+		for _, line := range strings.Split(readFile(t, filepath.Join(h.root, systemUnits+"stead-update.service")), "\n") {
+			if strings.HasPrefix(line, "[") {
+				section = line
+			}
+			if v, ok := strings.CutPrefix(line, "OnFailure="); ok {
+				onFailure += section + v
+			}
+		}
+		if want := "[Unit]stead-alert@%n.service"; onFailure != want {
+			t.Errorf("stead-update.service has OnFailure %q, want %q", onFailure, want)
+		}
+
+		var execStart []string
+		for _, line := range strings.Split(readFile(t, filepath.Join(h.root, systemUnits+"stead-alert@.service")), "\n") {
+			if strings.HasPrefix(line, "ExecStart=") {
+				execStart = append(execStart, line)
+			}
+		}
+		if want := []string{"ExecStart=/usr/libexec/stead/unit-failed %i"}; !slices.Equal(execStart, want) {
+			t.Errorf("stead-alert@.service has %q, want %q", execStart, want)
+		}
+
+		writeFile(t, filepath.Join(h.tmp, "bin/journalctl"), journalctl, 0o755)
+		writeFile(t, filepath.Join(h.root, "usr/lib/stead/alert.d/20-good"), good, 0o755)
+		cmd := h.command("usr/libexec/stead/unit-failed")
+		cmd.Args = append(cmd.Args, "stead-update.service")
+		out, err := cmd.CombinedOutput()
+		if code := exitCode(t, err); code != 0 {
+			t.Errorf("unit-failed exits %d, want 0: %s", code, out)
+		}
+		if got, want := readFile(t, filepath.Join(h.tmp, "args")), "warning\nstead-update.service\n"; got != want {
+			t.Errorf("20-good got arguments %q, want %q", got, want)
+		}
+		var last50 strings.Builder
+		for i := 11; i <= 60; i++ {
+			fmt.Fprintf(&last50, "updater line %d\n", i)
+		}
+		if got := readFile(t, filepath.Join(h.tmp, "detail")); got != last50.String() {
+			t.Errorf("20-good got detail %q, want %q", got, last50.String())
+		}
+	})
+}
+
+const hostKey = "etc/ssh/ssh_host_ed25519_key"
+
+func (h *host) sshHostKey() string {
+	h.t.Helper()
+	key := filepath.Join(h.root, hostKey)
+	if err := os.MkdirAll(filepath.Dir(key), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key).CombinedOutput(); err != nil {
+		h.t.Fatalf("ssh-keygen: %v: %s", err, out)
+	}
+	return strings.TrimSpace(readFile(h.t, key+".pub"))
+}
+
+func (h *host) addSecret(name, recipient, plain string) {
+	h.t.Helper()
+	src := filepath.Join(h.t.TempDir(), name+".env")
+	writeFile(h.t, src, plain, 0o600)
+	cmd := exec.Command("sops", "--encrypt", "--age", recipient, "--input-type", "dotenv", "--output-type", "dotenv", src)
+	cmd.Env = h.env
+	out, err := cmd.Output()
+	if err != nil {
+		h.t.Fatalf("sops: %v", err)
+	}
+	writeFile(h.t, filepath.Join(h.root, "usr/share/stead/secrets", name+".env.sops"), string(out), 0o644)
+}
+
+func TestSecrets(t *testing.T) {
+	for _, tool := range []string{"sops", "ssh-keygen"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("these tests need %s: %v", tool, err)
+		}
+	}
+	t.Run("App secrets are decrypted", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		h.addSecret("app", h.sshHostKey(), "TOKEN=s3cret\n")
+		if code := h.run(secrets); code != 0 {
+			t.Fatalf("secrets exits %d, want 0", code)
+		}
+		out := filepath.Join(h.root, "run/stead/secrets")
+		if got, want := readFile(t, filepath.Join(out, "app.env")), "TOKEN=s3cret\n"; got != want {
+			t.Errorf("app.env holds %q, want %q", got, want)
+		}
+		if m := perm(t, filepath.Join(out, "app.env")); m != 0o600 {
+			t.Errorf("app.env has mode %o, want 600", m)
+		}
+		if m := perm(t, out); m != 0o700 {
+			t.Errorf("%s has mode %o, want 700", out, m)
+		}
+		if exists(filepath.Join(h.root, "run/ostree/auth.json")) {
+			t.Error("auth.json exists with no registry.env")
+		}
+	})
+
+	t.Run("Host key is missing", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		h.addSecret("app", h.sshHostKey(), "TOKEN=s3cret\n")
+		if err := os.Remove(filepath.Join(h.root, hostKey)); err != nil {
+			t.Fatal(err)
+		}
+		cmd := h.command(secrets)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if exitCode(t, err) == 0 {
+				t.Error("secrets exits 0, want a failure")
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("secrets still runs after 2 s, want a failure at once")
+			cmd.Process.Kill()
+			<-done
+		}
+		if exists(filepath.Join(h.root, "run/stead/secrets/app.env")) {
+			t.Error("app.env exists with no host key")
+		}
+	})
+
+	t.Run("Registry with a port", func(t *testing.T) {
+		h := newHost(t, Settings{Registry: Registry("registry.example.com:5000/stead/web")})
+		pwned := filepath.Join(h.tmp, "pwned")
+		token := "a b$(touch " + pwned + ")"
+		h.addSecret("registry", h.sshHostKey(), "REGISTRY_USER=bot\nREGISTRY_TOKEN="+token+"\n")
+		if code := h.run(secrets); code != 0 {
+			t.Fatalf("secrets exits %d, want 0", code)
+		}
+		authFile := filepath.Join(h.root, "run/ostree/auth.json")
+		var got struct {
+			Auths map[string]struct{ Auth string }
+		}
+		if err := json.Unmarshal([]byte(readFile(t, authFile)), &got); err != nil {
+			t.Fatal(err)
+		}
+		want := base64.StdEncoding.EncodeToString([]byte("bot:" + token))
+		if len(got.Auths) != 1 || got.Auths["registry.example.com:5000"].Auth != want {
+			t.Errorf("auth.json holds %+v, want only registry.example.com:5000 with %s", got.Auths, want)
+		}
+		if m := perm(t, authFile); m != 0o600 {
+			t.Errorf("auth.json has mode %o, want 600", m)
+		}
+		if exists(pwned) {
+			t.Error("the token ran as shell")
+		}
+	})
+}
+
+func TestWrite(t *testing.T) {
+	t.Run("Build under umask 077", func(t *testing.T) {
+		old := syscall.Umask(0o077)
+		t.Cleanup(func() { syscall.Umask(old) })
+		dir := filepath.Join(t.TempDir(), "context")
+		_, _, err := Write(dir, Settings{Update: "Sun 04:00", Registry: "registry.example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]os.FileMode{
+			"usr/lib/greenboot/red.d/50-stead-bad-digest.sh":                          0o755,
+			"usr/lib/greenboot/red.d/60-stead-alert.sh":                               0o755,
+			"usr/lib/stead/registry":                                                  0o644,
+			"usr/lib/systemd/journald.conf.d/50-stead.conf":                           0o644,
+			systemUnits + "greenboot-set-rollback-trigger.service.d/50-shutdown.conf": 0o644,
+			systemUnits + "podman.service.d/50-bootc-store.conf":                      0o644,
+			systemUnits + "stead-alert@.service":                                      0o644,
+			systemUnits + "stead-secrets.service":                                     0o644,
+			systemUnits + "stead-update.service":                                      0o644,
+			systemUnits + "stead-update.timer":                                        0o644,
+			"usr/lib/tmpfiles.d/stead.conf":                                           0o644,
+			"usr/libexec/stead/alert":                                                 0o755,
+			"usr/libexec/stead/secrets":                                               0o755,
+			"usr/libexec/stead/unit-failed":                                           0o755,
+			"usr/libexec/stead/update":                                                0o755,
+		}
+		got := map[string]os.FileMode{}
+		err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, p)
+			switch m := perm(t, p); {
+			case !d.IsDir():
+				got[rel] = m
+			case m != 0o755:
+				t.Errorf("folder %s has mode %o, want 755", rel, m)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("files and modes:\n got %v\nwant %v", got, want)
+		}
+	})
+
+	timer := systemUnits + "stead-update.timer"
+	dropIns := systemUnits + "stead-update.service.d"
+	stock := []Unit{{"bootc-fetch-apply-updates.timer", false, "stead-update replaces it"}}
+
+	t.Run("Image without an update time", func(t *testing.T) {
+		dir := t.TempDir()
+		units, _, err := Write(dir, Settings{Registry: "registry.example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []Unit{
+			{"stead-update.timer", false, "no update time in image.yml"},
+			{"stead-secrets.service", true, "on when the host has secrets/"},
+		}
+		if !slices.Equal(units, want) {
+			t.Errorf("units %+v, want %+v", units, want)
+		}
+		for _, rel := range []string{timer, dropIns} {
+			if exists(filepath.Join(dir, rel)) {
+				t.Errorf("%s exists", rel)
+			}
+		}
+	})
+
+	t.Run("Image with an update time", func(t *testing.T) {
+		dir := t.TempDir()
+		units, _, err := Write(dir, Settings{Update: "Sun 04:00", Registry: "registry.example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(units) == 0 || units[0].Name != "stead-update.timer" || !units[0].On {
+			t.Errorf("units %+v, want stead-update.timer on", units)
+		}
+		for _, line := range []string{"OnCalendar=Sun 04:00", "Persistent=true", "WantedBy=timers.target"} {
+			if !slices.Contains(strings.Split(readFile(t, filepath.Join(dir, timer)), "\n"), line) {
+				t.Errorf("%s has no line %q", timer, line)
+			}
+		}
+		if exists(filepath.Join(dir, dropIns)) {
+			t.Errorf("%s exists", dropIns)
+		}
+	})
+
+	t.Run("Stock update timer is disabled", func(t *testing.T) {
+		for _, update := range []string{"", "Sun 04:00"} {
+			_, disable, err := Write(t.TempDir(), Settings{Update: update, Registry: "registry.example.com"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(disable, stock) {
+				t.Errorf("with update time %q the units to disable are %+v, want %+v", update, disable, stock)
+			}
+		}
+	})
+}
+
+func TestShutdownDropIn(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, err := Write(dir, Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	section := ""
+	for _, line := range strings.Split(readFile(t, filepath.Join(dir, systemUnits+"greenboot-set-rollback-trigger.service.d/50-shutdown.conf")), "\n") {
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "["):
+			section = line
+		default:
+			got = append(got, section+line)
+		}
+	}
+	if want := []string{"[Unit]Conflicts=final.target", "[Unit]Before=final.target"}; !slices.Equal(got, want) {
+		t.Errorf("drop-in holds %q, want %q", got, want)
+	}
+}
