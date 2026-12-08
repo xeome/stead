@@ -110,13 +110,20 @@ func (c *checker) steadFile(wantVersion string) {
 	}
 }
 
+// RegistryHost reports whether the first part of an image address names a
+// registry. By Docker's rule it does only when it holds "." or ":" or is
+// localhost; otherwise the registry is docker.io.
+func RegistryHost(part string) bool {
+	return strings.ContainsAny(part, ".:") || part == "localhost"
+}
+
 func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {
 	m := c.load(rel, img)
 	if m == nil {
 		return emptyMap
 	}
 	c.require(rel, m, 1, "address", "fedora")
-	if host, _, _ := strings.Cut(img.Address, "/"); img.Address != "" && (!addressRe.MatchString(img.Address) || !strings.ContainsAny(host, ".:") && host != "localhost") {
+	if host, _, _ := strings.Cut(img.Address, "/"); img.Address != "" && (!addressRe.MatchString(img.Address) || !RegistryHost(host)) {
 		c.fail(rel, keyLine(m, "address"), "address: not registry/path: %s", img.Address)
 	}
 	if img.DataRoot != "" && !path.IsAbs(img.DataRoot) {

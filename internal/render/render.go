@@ -428,14 +428,13 @@ func under(src, root string) (sub string, ok bool) {
 	return strings.CutPrefix(src, root+"/")
 }
 
-// By Docker's rule the first part
-// is a registry only when it holds "." or ":" or is localhost; otherwise the
-// registry is docker.io, which keeps a one-part name under library/. The tag
+// When the first part is not a registry host (repo.RegistryHost), the registry
+// is docker.io, which keeps a one-part name under library/. The tag
 // is dropped, because bootc prunes an image named repo:tag@digest.
 func pinned(ref string, pin func(string) (string, error)) (string, error) {
 	ref, digest, _ := strings.Cut(ref, "@")
 	registry, rest, ok := strings.Cut(ref, "/")
-	if !ok || !strings.ContainsAny(registry, ".:") && registry != "localhost" {
+	if !ok || !repo.RegistryHost(registry) {
 		registry, rest = "docker.io", ref
 	}
 	rest, tag, tagged := strings.Cut(rest, ":")
