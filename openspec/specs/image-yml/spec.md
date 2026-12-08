@@ -1,0 +1,55 @@
+# image-yml Specification
+
+## Purpose
+images/<name>/image.yml defines one shared host image: where it is pushed, its Fedora major, its update time, where apps keep data, the layers it imports, its plugins and its network.
+
+## Requirements
+### Requirement: image.yml keys
+`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings, whose contents stead check does not read), `registry` (optional) and `network` (optional).
+
+#### Scenario: image.yml without fedora
+- **WHEN** `images/db/image.yml` holds only `address: registry.example.com/stead/db`
+- **THEN** stead prints `images/db/image.yml:1: fedora: required` and exits 1
+
+#### Scenario: fedora is not a number
+- **WHEN** line 2 of `images/web/image.yml` is `fedora: forty`
+- **THEN** stead prints `images/web/image.yml:2: fedora: want a whole number, got "forty"` and exits 1
+
+#### Scenario: Plugin settings are not checked
+- **WHEN** image `db` sets `plugins: {ntfy: {topic: example, priority: [high, 5]}}`
+- **THEN** `stead check` exits 0
+
+### Requirement: Address is registry/path
+`address` SHALL be a registry host followed by a path, such as `registry.example.com/stead/web`.
+
+#### Scenario: Address without a path
+- **WHEN** line 1 of `images/web/image.yml` is `address: web`
+- **THEN** stead prints `images/web/image.yml:1: address: not registry/path: web` and exits 1
+
+### Requirement: data_root is absolute
+`data_root` SHALL be an absolute path.
+
+#### Scenario: Relative data_root
+- **WHEN** line 4 of `images/web/image.yml` is `data_root: var/lib/appdata`
+- **THEN** stead prints `images/web/image.yml:4: data_root: not an absolute path: var/lib/appdata` and exits 1
+
+### Requirement: Imports name layers
+Each `imports` entry SHALL name a folder under `layers/`.
+
+#### Scenario: Import of a missing layer
+- **WHEN** line 6 of `images/web/image.yml` is the `imports` entry `nope` and there is no `layers/nope/`
+- **THEN** stead prints `images/web/image.yml:6: imports: no layer named nope` and exits 1
+
+### Requirement: Registry value
+`registry` SHALL be `public` when set.
+
+#### Scenario: Registry other than public
+- **WHEN** line 9 of `images/web/image.yml` is `registry: private`
+- **THEN** stead prints `images/web/image.yml:9: registry: must be public, not private` and exits 1
+
+### Requirement: Network is a subnet
+`network` SHALL be an IP subnet in CIDR form with no host bits set, such as `10.89.0.0/24`.
+
+#### Scenario: Network that is not a subnet
+- **WHEN** line 10 of `images/web/image.yml` is `network: 10.89.0.1/24`
+- **THEN** stead prints `images/web/image.yml:10: network: not a subnet: 10.89.0.1/24` and exits 1

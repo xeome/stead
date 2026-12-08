@@ -1,0 +1,22 @@
+image: registry.example.com/site:3
+port: 8080
+host_port: 8080
+publish: ["27015:27015/udp"]
+volumes:
+  - data/uploads:/uploads
+  - config/conf.txt:/etc/site/conf.txt
+  - /srv/media:/media:ro
+env: {SITE_MODE: production}
+memory: 512M
+cpus: 1.5
+health: http://127.0.0.1:8080/health
+rollback: false
+autostart: true
+host_root: false
+network: own
+secrets: [site.env]
+quadlet:
+  Unit: ["After=network-online.target"]
+  Container:
+    - AddCapability=CHOWN
+  Service: ["TimeoutStartSec=300"]

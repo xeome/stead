@@ -1,0 +1,10 @@
+address: registry.example.com/stead/web
+fedora: 44
+update: "*-*-* 04:00"
+data_root: /var/lib/appdata
+imports:
+  - base
+plugins:
+  ntfy: {topic: example}
+registry: public
+network: 10.89.0.0/24

@@ -1,0 +1,3 @@
+image: web
+hostname: web1-test.example.com
+test_host: true

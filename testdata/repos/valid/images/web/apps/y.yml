@@ -1,0 +1,4 @@
+image: registry.example.com/y:1
+port: 80
+host_port: 9000
+memory: 64M

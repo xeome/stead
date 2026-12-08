@@ -1,0 +1,471 @@
+// Package repo reads a stead repo and checks it against the format in openspec/specs.
+package repo
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Line is 0 for a layout fault that has no line.
+type Failure struct {
+	Path string
+	Line int
+	Msg  string
+}
+
+func (f Failure) String() string {
+	if f.Line == 0 {
+		return f.Path + ": " + f.Msg
+	}
+	return fmt.Sprintf("%s:%d: %s", f.Path, f.Line, f.Msg)
+}
+
+type checker struct {
+	root  string
+	fails []Failure
+}
+
+func (c *checker) fail(rel string, line int, format string, a ...any) {
+	c.fails = append(c.fails, Failure{filepath.Join(c.root, rel), line, fmt.Sprintf(format, a...)})
+}
+
+// wantVersion is the CLI version stead.yml must name;
+// empty skips that check.
+func Check(root, wantVersion string) []Failure {
+	if fi, err := os.Stat(root); err == nil && !fi.IsDir() {
+		return []Failure{{root, 0, "not a folder"}}
+	}
+	c := &checker{root: root}
+	c.check(wantVersion)
+	sort.SliceStable(c.fails, func(i, j int) bool {
+		a, b := c.fails[i], c.fails[j]
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		return a.Line < b.Line
+	})
+	return c.fails
+}
+
+const (
+	file = false
+	dir  = true
+)
+
+func (c *checker) kind(rel string) (exists, isDir bool) {
+	fi, err := os.Stat(filepath.Join(c.root, rel))
+	return err == nil, err == nil && fi.IsDir()
+}
+
+func (c *checker) entries(rel string) []string {
+	des, err := os.ReadDir(filepath.Join(c.root, rel))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		c.fail(rel, 0, "%v", err)
+	}
+	var names []string
+	for _, de := range des {
+		if !strings.HasPrefix(de.Name(), ".") {
+			names = append(names, de.Name())
+		}
+	}
+	return names
+}
+
+func (c *checker) only(rel string, allowed map[string]bool) {
+	for _, n := range c.entries(rel) {
+		p := rel + "/" + n
+		wantDir, ok := allowed[n]
+		_, isDir := c.kind(p)
+		switch {
+		case !ok:
+			c.fail(p, 0, "unexpected entry")
+		case wantDir && !isDir:
+			c.fail(p, 0, "not a folder")
+		case !wantDir && isDir:
+			c.fail(p, 0, "not a file")
+		}
+	}
+}
+
+func (c *checker) folders(rel string) map[string]bool {
+	if exists, isDir := c.kind(rel); exists && !isDir {
+		c.fail(rel, 0, "not a folder")
+		return nil
+	}
+	out := map[string]bool{}
+	for _, n := range c.entries(rel) {
+		if _, isDir := c.kind(rel + "/" + n); isDir {
+			out[n] = true
+		} else {
+			c.fail(rel+"/"+n, 0, "not a folder")
+		}
+	}
+	return out
+}
+
+func (c *checker) required(rel string) bool {
+	exists, isDir := c.kind(rel)
+	if !exists {
+		c.fail(rel, 0, "missing")
+	}
+	return exists && !isDir
+}
+
+func sorted(m map[string]bool) []string {
+	var s []string
+	for k := range m {
+		s = append(s, k)
+	}
+	sort.Strings(s)
+	return s
+}
+
+func (c *checker) check(wantVersion string) {
+	if c.required("stead.yml") {
+		c.steadFile(wantVersion)
+	} else if _, isDir := c.kind("stead.yml"); isDir {
+		c.fail("stead.yml", 0, "not a file")
+	}
+	layers, images, hosts := c.folders("layers"), c.folders("images"), c.folders("hosts")
+
+	layerApps := map[string]map[string]int{}
+	for _, l := range sorted(layers) {
+		rel := "layers/" + l
+		c.only(rel, map[string]bool{"apps": dir, "rootfs": dir, "Containerfile": file})
+		layerApps[l] = c.apps(rel + "/apps")
+	}
+	for _, i := range sorted(images) {
+		rel := "images/" + i
+		c.only(rel, map[string]bool{"image.yml": file, "apps": dir, "rootfs": dir, "Containerfile": file})
+		var img imageFile
+		m := emptyMap
+		if c.required(rel + "/image.yml") {
+			m = c.imageFile(rel+"/image.yml", &img)
+		}
+		c.compose(i, rel+"/image.yml", m, img.Imports, layers, layerApps, c.apps(rel+"/apps"))
+	}
+	for _, h := range sorted(hosts) {
+		rel := "hosts/" + h
+		c.only(rel, map[string]bool{"host.yml": file, "rootfs": dir, "secrets": dir, "age.key.age": file})
+		if c.required(rel + "/host.yml") {
+			_, secrets := c.kind(rel + "/secrets")
+			c.hostFile(rel+"/host.yml", images, secrets)
+		}
+	}
+}
+
+func (c *checker) apps(rel string) map[string]int {
+	if _, isDir := c.kind(rel); !isDir {
+		return nil // a file here already failed as not a folder
+	}
+	names := c.entries(rel)
+	files := map[string]bool{}
+	for _, n := range names {
+		if name, ok := strings.CutSuffix(n, ".yml"); ok {
+			if _, isDir := c.kind(rel + "/" + n); !isDir {
+				files[name] = true
+			}
+		}
+	}
+	ports := map[string]int{}
+	for _, n := range names {
+		p := rel + "/" + n
+		_, isDir := c.kind(p)
+		switch name, isYml := strings.CutSuffix(n, ".yml"); {
+		case isDir && files[n]:
+		case isDir && isYml:
+			c.fail(p, 0, "not a file")
+		case isDir:
+			c.fail(p, 0, "no %s.yml beside it", n)
+		case isYml:
+			ports[name] = c.appFile(p)
+		default:
+			c.fail(p, 0, "unexpected entry")
+		}
+	}
+	return ports
+}
+
+func (c *checker) compose(name, rel string, m *yaml.Node, imports []string, layers map[string]bool, layerApps map[string]map[string]int, own map[string]int) {
+	line := keyLine(m, "imports")
+	ports := map[string]int{}
+	from := map[string]string{}
+	seen := map[string]bool{}
+	for i, l := range imports {
+		at := lineOf(at(m, "imports", i), line)
+		switch {
+		case seen[l]:
+			c.fail(rel, at, "imports: %s is named twice", l)
+			continue
+		case !layers[l]:
+			c.fail(rel, at, "imports: no layer named %s", l)
+			continue
+		}
+		seen[l] = true
+		apps := layerApps[l]
+		for _, a := range sortedKeys(apps) {
+			if prev, ok := from[a]; ok {
+				c.fail(rel, line, "image %s: layers %s and %s both hold app %s", name, prev, l, a)
+				continue
+			}
+			from[a] = l
+			ports[a] = apps[a]
+		}
+	}
+	for a, p := range own {
+		ports[a] = p
+	}
+	byPort := map[int]string{}
+	for _, a := range sortedKeys(ports) {
+		p := ports[a]
+		if p == 0 {
+			continue
+		}
+		if prev, ok := byPort[p]; ok {
+			c.fail(rel, line, "image %s: apps %s and %s both use host_port %d", name, prev, a, p)
+			continue
+		}
+		byPort[p] = a
+	}
+}
+
+func sortedKeys(m map[string]int) []string {
+	var s []string
+	for k := range m {
+		s = append(s, k)
+	}
+	sort.Strings(s)
+	return s
+}
+
+// emptyMap stands in for a file with no keys, so every key is missing at line 1.
+var emptyMap = &yaml.Node{Kind: yaml.MappingNode, Line: 1}
+
+func (c *checker) load(rel string, v any) *yaml.Node {
+	return c.loadAs(rel, func(*yaml.Node) any { return v })
+}
+
+func empty(doc *yaml.Node) bool {
+	return len(doc.Content) == 0 || doc.Content[0].Kind == yaml.ScalarNode && doc.Content[0].Tag == "!!null"
+}
+
+func (c *checker) loadAs(rel string, pick func(m *yaml.Node) any) *yaml.Node {
+	b, err := os.ReadFile(filepath.Join(c.root, rel))
+	if err != nil {
+		c.fail(rel, 0, "%v", err)
+		return nil
+	}
+	docs := yaml.NewDecoder(bytes.NewReader(b))
+	var doc, next yaml.Node
+	if err := docs.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+		c.yamlFail(rel, nil, nil, strings.TrimPrefix(err.Error(), "yaml: "))
+		return nil
+	}
+	switch err := docs.Decode(&next); {
+	case errors.Is(err, io.EOF):
+	case err != nil:
+		c.yamlFail(rel, nil, nil, strings.TrimPrefix(err.Error(), "yaml: "))
+		return nil
+	case !empty(&next):
+		c.fail(rel, next.Line, "more than one document")
+	}
+	if empty(&doc) {
+		return emptyMap
+	}
+	m := doc.Content[0]
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	var te *yaml.TypeError
+	used := map[*yaml.Node]bool{}
+	switch err := dec.Decode(pick(m)); {
+	case err == nil, errors.Is(err, io.EOF):
+	case errors.As(err, &te):
+		for _, e := range te.Errors {
+			c.yamlFail(rel, m, used, e)
+		}
+	default:
+		c.yamlFail(rel, m, used, err.Error())
+	}
+	if m.Kind != yaml.MappingNode {
+		return nil
+	}
+	return m
+}
+
+var (
+	lineRe    = regexp.MustCompile(`^line (\d+): (.*)$`)
+	unknownRe = regexp.MustCompile(`^field (\S+) not found in type (\S+)$`)
+	typeRe    = regexp.MustCompile(`^cannot unmarshal !!(\w+) (?:\x60(.*)\x60 )?into (\S+)$`)
+)
+
+// elsewhere maps the pod and member types, as a decoder error names them.
+var elsewhere = map[string]struct {
+	keys map[string]bool
+	msg  string
+}{
+	reflect.TypeFor[pod]().String():    {tags(reflect.TypeFor[member]()), "set on each member, not on the pod"},
+	reflect.TypeFor[member]().String(): {tags(reflect.TypeFor[pod]()), "set on the pod, not on a member"},
+}
+
+func tags(t reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	for i := range t.NumField() {
+		name, opt, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+		if opt == "inline" {
+			maps.Copy(out, tags(t.Field(i).Type))
+		} else {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+func (c *checker) yamlFail(rel string, m *yaml.Node, used map[*yaml.Node]bool, e string) {
+	line := 1
+	if s := lineRe.FindStringSubmatch(e); s != nil {
+		line, _ = strconv.Atoi(s[1])
+		e = s[2]
+	}
+	if s := unknownRe.FindStringSubmatch(e); s != nil {
+		msg := "unknown key"
+		if other := elsewhere[s[2]]; other.keys[s[1]] {
+			msg = other.msg
+		}
+		e = s[1] + ": " + msg
+	} else if s := typeRe.FindStringSubmatch(e); s != nil {
+		got := map[string]string{"seq": "a list", "map": "a map"}[s[1]]
+		if got == "" {
+			got = strconv.Quote(s[2])
+		}
+		kind := map[string]yaml.Kind{"seq": yaml.SequenceNode, "map": yaml.MappingNode}[s[1]]
+		if kind == 0 {
+			kind = yaml.ScalarNode
+		}
+		e = fmt.Sprintf("%s: want %s, got %s", keyAtLine(m, line, kind, s[2], used), wantType(s[3]), got)
+	}
+	c.fail(rel, line, "%s", e)
+}
+
+func wantType(goType string) string {
+	switch {
+	case goType == "string":
+		return "a string"
+	case goType == "int":
+		return "a whole number"
+	case goType == "float64":
+		return "a number"
+	case goType == "bool":
+		return "true or false"
+	case strings.HasPrefix(goType, "[]"):
+		return "a list"
+	}
+	return "a map"
+}
+
+func keyAtLine(n *yaml.Node, line int, kind yaml.Kind, value string, used map[*yaml.Node]bool) string {
+	var walk func(n *yaml.Node, key string) string
+	walk = func(n *yaml.Node, key string) string {
+		for i, ch := range n.Content {
+			k := key
+			if n.Kind == yaml.MappingNode {
+				if i%2 == 0 {
+					continue
+				}
+				k = n.Content[i-1].Value
+			}
+			if found := walk(ch, k); found != "" {
+				return found
+			}
+		}
+		if n.Line == line && n.Kind == kind && key != "" && !used[n] && (value == "" || shown(n.Value) == value) {
+			used[n] = true
+			return key
+		}
+		return ""
+	}
+	if n != nil {
+		if found := walk(n, ""); found != "" {
+			return found
+		}
+	}
+	return "value"
+}
+
+// As the decoder's type error shows it.
+func shown(v string) string {
+	if len(v) > 10 {
+		return v[:7] + "..."
+	}
+	return v
+}
+
+func at(n *yaml.Node, path ...any) *yaml.Node {
+	for _, p := range path {
+		if n == nil {
+			return nil
+		}
+		switch p := p.(type) {
+		case string:
+			k, v := pair(n, p)
+			if k == nil {
+				return nil
+			}
+			n = v
+		case int:
+			if n.Kind != yaml.SequenceNode || p >= len(n.Content) {
+				return nil
+			}
+			n = n.Content[p]
+		}
+	}
+	return n
+}
+
+func pair(m *yaml.Node, k string) (key, val *yaml.Node) {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == k {
+			return m.Content[i], m.Content[i+1]
+		}
+	}
+	return nil, nil
+}
+
+func lineOf(n *yaml.Node, fallback int) int {
+	if n == nil {
+		return fallback
+	}
+	return n.Line
+}
+
+func keyLine(m *yaml.Node, k string) int {
+	key, _ := pair(m, k)
+	return lineOf(key, 1)
+}
+
+func has(m *yaml.Node, k string) bool {
+	_, v := pair(m, k)
+	return v != nil && v.Tag != "!!null"
+}
+
+func (c *checker) require(rel string, m *yaml.Node, line int, keys ...string) {
+	for _, k := range keys {
+		if !has(m, k) {
+			c.fail(rel, line, "%s: required", k)
+		}
+	}
+}

@@ -1,0 +1,21 @@
+host_port: 8080
+port: 3000
+publish: ["2222:22"]
+network: own
+rollback: true
+autostart: true
+containers:
+  - image: registry.example.com/forum:2
+    health: http://127.0.0.1:3000/health
+    memory: 256M
+    cpus: 0.5
+    volumes: [data/files:/files, config/forum.ini:/etc/forum.ini]
+    env: {FORUM_DB: postgres}
+    secrets: [forum.env]
+    quadlet:
+      Container: ["AddCapability=CHOWN"]
+  - image: registry.example.com/postgres:16
+    port: 5432
+    memory: 512M
+    volumes: [data/postgres:/var/lib/postgresql/data]
+    secrets: [forum.env]
