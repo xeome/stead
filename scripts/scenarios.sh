@@ -9,7 +9,7 @@ if [ -z "$titles" ]; then
 fi
 
 specs=$(openspec list --specs)
-for s in repo-layout stead-yml image-yml host-yml app-format stead-check; do
+for s in repo-layout stead-yml image-yml host-yml app-format stead-check image-content; do
 	if ! grep -qw -- "$s" <<<"$specs"; then
 		echo "scenarios.sh: openspec list --specs does not show $s" >&2
 		exit 1

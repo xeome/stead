@@ -1,0 +1,38 @@
+#!/bin/bash
+# Written by stead.
+deadline=$(($(date +%s) + 180))
+units=({{range .Units}} {{sh .}}{{end}} )
+urls=({{range .URLs}} {{sh .}}{{end}} )
+failed=
+declare -A restarts
+for u in "${units[@]}"; do
+	restarts[$u]=$(systemctl show -p NRestarts --value "$u")
+done
+sleep 60
+for u in "${units[@]}"; do
+	[ "$(systemctl is-active "$u")" = active ] || failed+="$u is not active"$'\n'
+	[ "$(systemctl show -p NRestarts --value "$u")" = "${restarts[$u]}" ] || failed+="$u restarted"$'\n'
+done
+# Each URL is polled in its own shell, so a slow one does not use up the time of the others.
+unhealthy=$(
+	for url in "${urls[@]}"; do
+		(
+			while :; do
+				left=$((deadline - $(date +%s)))
+				if [ "$left" -le 0 ]; then
+					echo "$url is not healthy"
+					break
+				fi
+				[[ $(curl -k -s -o /dev/null -m "$((left < 5 ? left : 5))" -w '%{http_code}' "$url") = 2?? ]] && break
+				left=$((deadline - $(date +%s)))
+				[ "$left" -gt 0 ] && sleep "$((left < 5 ? left : 5))"
+			done
+		) &
+	done
+	wait
+)
+[ -n "$unhealthy" ] && failed+="$unhealthy"$'\n'
+[ -z "$failed" ] && exit 0
+{{if .Wanted}}printf %s "$failed" | /usr/libexec/stead/alert warning 'Apps failed their boot check'
+{{else}}printf %s "$failed" >&2
+{{end}}exit 1

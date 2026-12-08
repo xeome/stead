@@ -1,11 +1,16 @@
 package repo
 
 import (
+	"cmp"
+	"maps"
 	"net/netip"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -35,17 +40,18 @@ type hostFile struct {
 	TestHost bool   `yaml:"test_host"`
 }
 
-// host_root is a field only so that its own check reports it in a pod.
-type member struct {
+// host_root is a key of a member only so
+// that its own check reports it in a pod.
+type Container struct {
+	Name     string            `yaml:"name"`
 	Image    string            `yaml:"image"`
-	Port     int               `yaml:"port"`
 	Health   string            `yaml:"health"`
 	Memory   string            `yaml:"memory"`
 	Cpus     float64           `yaml:"cpus"`
 	Volumes  []string          `yaml:"volumes"`
 	Env      map[string]string `yaml:"env"`
 	Secrets  []string          `yaml:"secrets"`
-	Quadlet  quadlet           `yaml:"quadlet"`
+	Quadlet  Quadlet           `yaml:"quadlet"`
 	HostRoot bool              `yaml:"host_root"`
 }
 
@@ -58,24 +64,29 @@ type shared struct {
 }
 
 type single struct {
-	member `yaml:",inline"`
-	shared `yaml:",inline"`
+	Container `yaml:",inline"`
+	Port      int `yaml:"port"`
+	shared    `yaml:",inline"`
 }
 
 type pod struct {
 	shared     `yaml:",inline"`
-	Port       int      `yaml:"port"`
-	HostRoot   bool     `yaml:"host_root"`
-	Containers []member `yaml:"containers"`
+	Port       int         `yaml:"port"`
+	HostRoot   bool        `yaml:"host_root"`
+	Containers []Container `yaml:"containers"`
 }
 
-type quadlet struct {
+type Quadlet struct {
 	Unit      []string `yaml:"Unit"`
 	Container []string `yaml:"Container"`
 	Service   []string `yaml:"Service"`
 }
 
+const nameWant = "want lowercase letters, digits and dashes, starting with a letter or digit"
+
 var (
+	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	publishRe = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[0-9.]+):(\d+):(\d+)(?:/(tcp|udp|sctp))?$`)
 	ageRe     = regexp.MustCompile(`^age1[0-9a-z]+$`)
 	addressRe = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$`)
 	volumeRe  = regexp.MustCompile(`^(?:data(?:/[^:]+)?:/[^:]*(?::ro)?|config(?:/[^:]+)?:/[^:]*|/[^:]*:/[^:]*(?::ro)?)$`)
@@ -122,11 +133,11 @@ func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {
 	return m
 }
 
-func (c *checker) hostFile(rel string, images map[string]bool, secrets bool) {
+func (c *checker) hostFile(rel string, images map[string]bool, secrets bool) hostFile {
 	var h hostFile
 	m := c.load(rel, &h)
 	if m == nil {
-		return
+		return h
 	}
 	c.require(rel, m, 1, "image", "hostname")
 	if h.Image != "" && !images[h.Image] {
@@ -138,9 +149,10 @@ func (c *checker) hostFile(rel string, images map[string]bool, secrets bool) {
 	if h.AgeKey != "" && !ageRe.MatchString(h.AgeKey) {
 		c.fail(rel, keyLine(m, "age_key"), "age_key: not an age recipient: %s", h.AgeKey)
 	}
+	return h
 }
 
-func (c *checker) appFile(rel string) int {
+func (c *checker) appFile(rel, name string) *App {
 	var s single
 	var p pod
 	isPod := false
@@ -155,20 +167,52 @@ func (c *checker) appFile(rel string) int {
 	if isPod {
 		sh = &p.shared
 	}
-	if m == nil {
-		return sh.HostPort
+	a := &App{
+		Name: name, File: filepath.Join(c.root, rel), Dir: filepath.Join(c.root, strings.TrimSuffix(rel, ".yml")),
+		Pod: isPod, Port: s.Port, HostPort: sh.HostPort, Publish: sh.Publish, OwnNetwork: sh.Network == "own", HostNetwork: sh.Network == "host",
+		Rollback: !has(m, "rollback") || sh.Rollback, Autostart: !has(m, "autostart") || sh.Autostart,
+		Containers: []Container{s.Container},
 	}
-	if sh.Network != "" && sh.Network != "own" {
-		c.fail(rel, keyLine(m, "network"), "network: must be own, not %s", sh.Network)
+	if sh.HostPort != 0 {
+		a.hostPorts = append(a.hostPorts, hostPort{sh.HostPort, "tcp"})
+	}
+	for i, v := range sh.Publish {
+		_, hp, ok := publishPort(v)
+		if !ok {
+			c.fail(rel, lineOf(at(m, "publish", i), 1), "publish: want ip:host:container[/proto]")
+			continue
+		}
+		a.hostPorts = append(a.hostPorts, hp)
+	}
+	if m == nil {
+		return a
+	}
+	if sh.Network != "" && sh.Network != "own" && sh.Network != "host" {
+		c.fail(rel, keyLine(m, "network"), "network: must be own or host, not %s", sh.Network)
+	}
+	if a.HostNetwork {
+		for _, k := range []string{"host_port", "publish"} {
+			if has(m, k) {
+				c.fail(rel, keyLine(m, k), "%s: not allowed with network: host", k)
+			}
+		}
+	}
+	// Linux allows 15 characters in an interface name, and the network's is st-<app>.
+	if a.OwnNetwork && len(name) > 12 {
+		c.fail(rel, keyLine(m, "network"), "network: own needs an app name of at most 12 characters, for the name of its network interface")
 	}
 	if has(m, "host_port") && !has(m, "port") {
 		c.fail(rel, keyLine(m, "host_port"), "port: required, because host_port is set")
 	}
 	if !isPod {
 		c.require(rel, m, 1, "image", "memory")
-		c.container(rel, m, s.member)
-		return sh.HostPort
+		if key, _ := pair(m, "name"); key != nil {
+			c.fail(rel, key.Line, "name: unknown key")
+		}
+		c.container(rel, m, a, s.Container)
+		return a
 	}
+	a.Port, a.Containers = p.Port, nil
 	if key, _ := pair(m, "host_root"); key != nil {
 		c.fail(rel, key.Line, "host_root: not allowed in a pod")
 	}
@@ -180,29 +224,39 @@ func (c *checker) appFile(rel string) int {
 		c.fail(rel, keyLine(m, "containers"), "containers: a pod needs at least one member")
 	}
 	if members.Kind != yaml.SequenceNode {
-		return sh.HostPort
+		return a
 	}
-	// The decoder drops a member that is neither a map nor null, after failing it.
-	decoded := p.Containers
+	names := map[string]bool{}
 	for _, mn := range members.Content {
 		if mn.Kind == yaml.AliasNode {
 			mn = mn.Alias
 		}
-		if mn.Kind != yaml.MappingNode && mn.Tag != "!!null" || len(decoded) == 0 {
-			continue
+		var mem Container
+		switch {
+		case mn.Kind == yaml.MappingNode:
+			mn.Decode(&mem) // the decode of the whole file already reported its faults
+		case mn.Tag != "!!null":
+			continue // already failed as not a map
 		}
-		mem := decoded[0]
-		decoded = decoded[1:]
 		if key, _ := pair(mn, "host_root"); key != nil {
 			c.fail(rel, key.Line, "host_root: not allowed in a pod")
 		}
-		c.require(rel, mn, mn.Line, "image", "memory")
-		c.container(rel, mn, mem)
+		c.require(rel, mn, mn.Line, "name", "image", "memory")
+		switch {
+		case mem.Name == "":
+		case !nameRe.MatchString(mem.Name):
+			c.fail(rel, keyLine(mn, "name"), "name: %s: %s", nameWant, mem.Name)
+		case names[mem.Name]:
+			c.fail(rel, keyLine(mn, "name"), "name: two members are named %s", mem.Name)
+		}
+		names[mem.Name] = true
+		c.container(rel, mn, a, mem)
+		a.Containers = append(a.Containers, mem)
 	}
-	return sh.HostPort
+	return a
 }
 
-func (c *checker) container(rel string, m *yaml.Node, a member) {
+func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 	for i, v := range a.Volumes {
 		line := lineOf(at(m, "volumes", i), 1)
 		switch src, _, _ := strings.Cut(v, ":"); {
@@ -210,11 +264,27 @@ func (c *checker) container(rel string, m *yaml.Node, a member) {
 			c.fail(rel, line, "volumes: bad volume %s, want data[/sub]:path[:ro], config[/file]:path or /host/path:path[:ro]", v)
 		case !strings.HasPrefix(src, "/") && slices.Contains(strings.Split(src, "/"), ".."):
 			c.fail(rel, line, "volumes: %s leaves the app's folder", v)
+		case src == "config" || strings.HasPrefix(src, "config/"):
+			sub := strings.TrimPrefix(src, "config")
+			if _, err := os.Stat(filepath.Join(app.Dir, sub)); err != nil {
+				c.fail(rel, line, "volumes: %s: no %s", v, path.Join("apps", app.Name, sub))
+			}
+		}
+	}
+	// Podman reads an env file line by line.
+	for _, k := range slices.Sorted(maps.Keys(a.Env)) {
+		if k == "" || strings.ContainsAny(k, "=\r\n") || strings.ContainsAny(k[:1], "# \t") {
+			c.fail(rel, lineOf(at(m, "env", k), 1), "env: bad key %q: a key holds no = or line break, and does not start with # or a space", k)
+		}
+		if strings.ContainsAny(a.Env[k], "\r\n") {
+			c.fail(rel, lineOf(at(m, "env", k), 1), "env: %s: the value holds a line break", k)
 		}
 	}
 	if a.Health != "" {
 		if u, err := url.Parse(a.Health); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			c.fail(rel, keyLine(m, "health"), "health: not a full URL: %s", a.Health)
+		} else if !app.HostNetwork && !app.reaches(u) {
+			c.fail(rel, keyLine(m, "health"), "health: the app does not publish %s", u.Host)
 		}
 	}
 	sections := []struct {
@@ -223,10 +293,57 @@ func (c *checker) container(rel string, m *yaml.Node, a member) {
 	}{{"Unit", a.Quadlet.Unit}, {"Container", a.Quadlet.Container}, {"Service", a.Quadlet.Service}}
 	for _, s := range sections {
 		for i, l := range s.lines {
-			k, _, _ := strings.Cut(l, "=")
-			if k = strings.TrimSpace(k); k == "Image" || k == "UserNS" || k == "Volume" {
-				c.fail(rel, lineOf(at(m, "quadlet", s.name, i), 1), "quadlet: %s= is set by stead", k)
+			k, v, _ := strings.Cut(l, "=")
+			k = strings.TrimSpace(k)
+			line := lineOf(at(m, "quadlet", s.name, i), 1)
+			if k == "Image" || k == "UserNS" || k == "Volume" || k == "PublishPort" {
+				c.fail(rel, line, "quadlet: %s= is set by stead", k)
+			}
+			if k != "PodmanArgs" {
+				continue
+			}
+			for _, w := range strings.Fields(v) {
+				flag, _, _ := strings.Cut(strings.Trim(w, `"'`), "=")
+				if strings.HasPrefix(flag, "-p") { // -p8080:80 is one word
+					flag = "-p"
+				}
+				if flag == "-p" || flag == "-P" || flag == "--publish" || flag == "--publish-all" || flag == "--userns" {
+					c.fail(rel, line, "quadlet: PodmanArgs= passes %s, which is set by stead", flag)
+				}
 			}
 		}
 	}
+}
+
+func publishPort(v string) (addr netip.Addr, hp hostPort, ok bool) {
+	s := publishRe.FindStringSubmatch(v)
+	if s == nil {
+		return addr, hp, false
+	}
+	addr, err := netip.ParseAddr(strings.Trim(s[1], "[]"))
+	if err != nil || addr.Is4() == (s[1][0] == '[') {
+		return addr, hp, false
+	}
+	host, _ := strconv.Atoi(s[2])
+	container, _ := strconv.Atoi(s[3])
+	if host < 1 || host > 65535 || container < 1 || container > 65535 {
+		return addr, hp, false
+	}
+	return addr, hostPort{host, cmp.Or(s[4], "tcp")}, true
+}
+
+func (a *App) reaches(u *url.URL) bool {
+	port, _ := strconv.Atoi(cmp.Or(u.Port(), map[string]string{"http": "80", "https": "443"}[u.Scheme]))
+	host := u.Hostname()
+	if a.HostPort != 0 && port == a.HostPort && (host == "127.0.0.1" || host == "localhost") {
+		return true
+	}
+	want, _ := netip.ParseAddr(host)
+	for _, v := range a.Publish {
+		addr, hp, ok := publishPort(v)
+		if ok && hp.proto == "tcp" && hp.port == port && (addr.IsUnspecified() || addr == want) {
+			return true
+		}
+	}
+	return false
 }

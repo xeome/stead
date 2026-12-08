@@ -3,6 +3,7 @@ package repo
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,22 +43,65 @@ func (c *checker) fail(rel string, line int, format string, a ...any) {
 	c.fails = append(c.fails, Failure{filepath.Join(c.root, rel), line, fmt.Sprintf(format, a...)})
 }
 
-// wantVersion is the CLI version stead.yml must name;
-// empty skips that check.
-func Check(root, wantVersion string) []Failure {
+// Load fills it even when it reports failures.
+type Repo struct {
+	Images map[string]*Image
+	Hosts  map[string]*Host
+}
+
+type Layer struct{ Name, Dir string }
+
+// OK is false when the image, one of its apps or a layer it imports failed a check.
+type Image struct {
+	Name, Dir string
+	DataRoot  string
+	Network   string
+	Layers    []Layer // in import order
+	Apps      []*App  // the layers' apps with the image's own on top, by name
+	OK        bool
+}
+
+// OK is false when the host or its image failed a check.
+type Host struct {
+	Name, Dir, Image, Hostname string
+	OK                         bool
+}
+
+type App struct {
+	Name                    string
+	File                    string
+	Dir                     string // apps/<name>/, the source of config volumes; it need not exist
+	Pod                     bool
+	Port, HostPort          int
+	Publish                 []string
+	OwnNetwork, HostNetwork bool // network: own, network: host
+	Rollback, Autostart     bool
+	Containers              []Container // one, unless Pod
+	hostPorts               []hostPort
+}
+
+type hostPort struct {
+	port  int
+	proto string
+}
+
+// empty skips that check. The failures are not sorted.
+func Load(root, wantVersion string) (*Repo, []Failure) {
 	if fi, err := os.Stat(root); err == nil && !fi.IsDir() {
-		return []Failure{{root, 0, "not a folder"}}
+		return &Repo{}, []Failure{{root, 0, "not a folder"}}
 	}
 	c := &checker{root: root}
-	c.check(wantVersion)
-	sort.SliceStable(c.fails, func(i, j int) bool {
-		a, b := c.fails[i], c.fails[j]
+	return c.check(wantVersion), c.fails
+}
+
+func Sort(fails []Failure) {
+	sort.SliceStable(fails, func(i, j int) bool {
+		a, b := fails[i], fails[j]
 		if a.Path != b.Path {
 			return a.Path < b.Path
 		}
 		return a.Line < b.Line
 	})
-	return c.fails
 }
 
 const (
@@ -132,41 +177,59 @@ func sorted(m map[string]bool) []string {
 	return s
 }
 
-func (c *checker) check(wantVersion string) {
+func (c *checker) check(wantVersion string) *Repo {
 	if c.required("stead.yml") {
 		c.steadFile(wantVersion)
 	} else if _, isDir := c.kind("stead.yml"); isDir {
 		c.fail("stead.yml", 0, "not a file")
 	}
 	layers, images, hosts := c.folders("layers"), c.folders("images"), c.folders("hosts")
+	r := &Repo{Images: map[string]*Image{}, Hosts: map[string]*Host{}}
 
-	layerApps := map[string]map[string]int{}
+	layerApps := map[string]map[string]*App{}
+	layerOK := map[string]bool{}
 	for _, l := range sorted(layers) {
+		n := len(c.fails)
 		rel := "layers/" + l
 		c.only(rel, map[string]bool{"apps": dir, "rootfs": dir, "Containerfile": file})
 		layerApps[l] = c.apps(rel + "/apps")
+		layerOK[l] = len(c.fails) == n
 	}
 	for _, i := range sorted(images) {
+		n := len(c.fails)
 		rel := "images/" + i
 		c.only(rel, map[string]bool{"image.yml": file, "apps": dir, "rootfs": dir, "Containerfile": file})
-		var img imageFile
+		var f imageFile
 		m := emptyMap
 		if c.required(rel + "/image.yml") {
-			m = c.imageFile(rel+"/image.yml", &img)
+			m = c.imageFile(rel+"/image.yml", &f)
 		}
-		c.compose(i, rel+"/image.yml", m, img.Imports, layers, layerApps, c.apps(rel+"/apps"))
+		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network}
+		c.compose(img, rel+"/image.yml", m, f.Imports, layers, layerApps, c.apps(rel+"/apps"))
+		img.OK = len(c.fails) == n
+		for _, l := range img.Layers {
+			img.OK = img.OK && layerOK[l.Name]
+		}
+		r.Images[i] = img
 	}
 	for _, h := range sorted(hosts) {
+		n := len(c.fails)
 		rel := "hosts/" + h
 		c.only(rel, map[string]bool{"host.yml": file, "rootfs": dir, "secrets": dir, "age.key.age": file})
+		host := &Host{Name: h, Dir: filepath.Join(c.root, rel)}
 		if c.required(rel + "/host.yml") {
 			_, secrets := c.kind(rel + "/secrets")
-			c.hostFile(rel+"/host.yml", images, secrets)
+			f := c.hostFile(rel+"/host.yml", images, secrets)
+			host.Image, host.Hostname = f.Image, f.Hostname
 		}
+		img := r.Images[host.Image]
+		host.OK = len(c.fails) == n && img != nil && img.OK
+		r.Hosts[h] = host
 	}
+	return r
 }
 
-func (c *checker) apps(rel string) map[string]int {
+func (c *checker) apps(rel string) map[string]*App {
 	if _, isDir := c.kind(rel); !isDir {
 		return nil // a file here already failed as not a folder
 	}
@@ -179,7 +242,7 @@ func (c *checker) apps(rel string) map[string]int {
 			}
 		}
 	}
-	ports := map[string]int{}
+	apps := map[string]*App{}
 	for _, n := range names {
 		p := rel + "/" + n
 		_, isDir := c.kind(p)
@@ -190,17 +253,20 @@ func (c *checker) apps(rel string) map[string]int {
 		case isDir:
 			c.fail(p, 0, "no %s.yml beside it", n)
 		case isYml:
-			ports[name] = c.appFile(p)
+			if !nameRe.MatchString(name) {
+				c.fail(p, 0, "app name: %s", nameWant)
+			}
+			apps[name] = c.appFile(p, name)
 		default:
 			c.fail(p, 0, "unexpected entry")
 		}
 	}
-	return ports
+	return apps
 }
 
-func (c *checker) compose(name, rel string, m *yaml.Node, imports []string, layers map[string]bool, layerApps map[string]map[string]int, own map[string]int) {
+func (c *checker) compose(img *Image, rel string, m *yaml.Node, imports []string, layers map[string]bool, layerApps map[string]map[string]*App, own map[string]*App) {
 	line := keyLine(m, "imports")
-	ports := map[string]int{}
+	apps := map[string]*App{}
 	from := map[string]string{}
 	seen := map[string]bool{}
 	for i, l := range imports {
@@ -214,40 +280,39 @@ func (c *checker) compose(name, rel string, m *yaml.Node, imports []string, laye
 			continue
 		}
 		seen[l] = true
-		apps := layerApps[l]
-		for _, a := range sortedKeys(apps) {
+		img.Layers = append(img.Layers, Layer{l, filepath.Join(c.root, "layers", l)})
+		for _, a := range slices.Sorted(maps.Keys(layerApps[l])) {
 			if prev, ok := from[a]; ok {
-				c.fail(rel, line, "image %s: layers %s and %s both hold app %s", name, prev, l, a)
+				c.fail(rel, line, "image %s: layers %s and %s both hold app %s", img.Name, prev, l, a)
 				continue
 			}
 			from[a] = l
-			ports[a] = apps[a]
+			apps[a] = layerApps[l][a]
 		}
 	}
-	for a, p := range own {
-		ports[a] = p
-	}
-	byPort := map[int]string{}
-	for _, a := range sortedKeys(ports) {
-		p := ports[a]
-		if p == 0 {
-			continue
+	maps.Copy(apps, own)
+	used := map[hostPort]string{}
+	told := map[string]bool{}
+	for _, n := range slices.Sorted(maps.Keys(apps)) {
+		a := apps[n]
+		img.Apps = append(img.Apps, a)
+		for _, hp := range a.hostPorts {
+			prev, ok := used[hp]
+			if !ok {
+				used[hp] = n
+				continue
+			}
+			if told[prev+" "+n] {
+				continue
+			}
+			told[prev+" "+n] = true
+			if prev == n {
+				c.fail(rel, line, "image %s: app %s uses host port %d/%s twice", img.Name, n, hp.port, hp.proto)
+			} else {
+				c.fail(rel, line, "image %s: apps %s and %s both use host port %d/%s", img.Name, prev, n, hp.port, hp.proto)
+			}
 		}
-		if prev, ok := byPort[p]; ok {
-			c.fail(rel, line, "image %s: apps %s and %s both use host_port %d", name, prev, a, p)
-			continue
-		}
-		byPort[p] = a
 	}
-}
-
-func sortedKeys(m map[string]int) []string {
-	var s []string
-	for k := range m {
-		s = append(s, k)
-	}
-	sort.Strings(s)
-	return s
 }
 
 // emptyMap stands in for a file with no keys, so every key is missing at line 1.
@@ -315,8 +380,8 @@ var elsewhere = map[string]struct {
 	keys map[string]bool
 	msg  string
 }{
-	reflect.TypeFor[pod]().String():    {tags(reflect.TypeFor[member]()), "set on each member, not on the pod"},
-	reflect.TypeFor[member]().String(): {tags(reflect.TypeFor[pod]()), "set on the pod, not on a member"},
+	reflect.TypeFor[pod]().String():       {tags(reflect.TypeFor[Container]()), "set on each member, not on the pod"},
+	reflect.TypeFor[Container]().String(): {tags(reflect.TypeFor[pod]()), "set on the pod, not on a member"},
 }
 
 func tags(t reflect.Type) map[string]bool {

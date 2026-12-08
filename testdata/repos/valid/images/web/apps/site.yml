@@ -1,7 +1,7 @@
 image: registry.example.com/site:3
 port: 8080
 host_port: 8080
-publish: ["27015:27015/udp"]
+publish: ["0.0.0.0:27015:27015/udp"]
 volumes:
   - data/uploads:/uploads
   - config/conf.txt:/etc/site/conf.txt
@@ -14,7 +14,7 @@ rollback: false
 autostart: true
 host_root: false
 network: own
-secrets: [site.env]
+secrets: [site]
 quadlet:
   Unit: ["After=network-online.target"]
   Container:

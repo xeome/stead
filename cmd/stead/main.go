@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime/debug"
 
+	"github.com/xeome/stead/internal/render"
 	"github.com/xeome/stead/internal/repo"
 )
 
@@ -67,7 +68,9 @@ func check(args []string) int {
 		fmt.Fprintln(os.Stderr, "stead: dev build, not checking the stead.yml version")
 		want = ""
 	}
-	fails := repo.Check(dir, want)
+	r, fails := repo.Load(dir, want)
+	fails = append(fails, render.Check(r)...)
+	repo.Sort(fails)
 	for _, f := range fails {
 		fmt.Println(f)
 	}

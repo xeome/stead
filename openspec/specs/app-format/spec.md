@@ -5,7 +5,7 @@ An app file, apps/<name>.yml in a layer or an image, defines one container or on
 
 ## Requirements
 ### Requirement: Single container keys
-A single-container app SHALL use only the keys `image` (required), `port`, `host_port`, `publish` (list of Podman PublishPort values), `volumes`, `env`, `memory` (required), `cpus`, `health`, `rollback`, `autostart`, `host_root`, `network`, `secrets` and `quadlet`. Any other key SHALL fail.
+A single-container app SHALL use only the keys `image` (required), `port`, `host_port`, `publish` (list of `ip:host:container[/proto]` values), `volumes`, `env`, `memory` (required), `cpus`, `health`, `rollback`, `autostart`, `host_root`, `network`, `secrets` and `quadlet`. Any other key SHALL fail.
 
 #### Scenario: App without memory
 - **WHEN** `images/web/apps/y.yml` has no `memory` key
@@ -42,25 +42,52 @@ Each `volumes` entry SHALL take one of three forms: `data[/sub]:path[:ro]` (the 
 - **THEN** stead prints `images/web/apps/site.yml:6: volumes: data/../../etc:/etc leaves the app's folder` and exits 1
 
 ### Requirement: Health is a full URL
-`health` SHALL be a full http or https URL.
+`health` SHALL be a full http or https URL. It SHALL point at a port that the app publishes: the `host_port` on `127.0.0.1` or `localhost`, or the host port of a tcp `publish` value whose address is the URL's host, `0.0.0.0` or `[::]`. A pod member's URL SHALL point at a port that its pod publishes. An app with `network: host` is exempt.
 
 #### Scenario: Health without a scheme
 - **WHEN** line 12 of `images/web/apps/site.yml` is `health: 127.0.0.1:8080/health`
 - **THEN** stead prints `images/web/apps/site.yml:12: health: not a full URL: 127.0.0.1:8080/health` and exits 1
 
-### Requirement: Network is own
-An app's `network` SHALL be `own` when set.
+#### Scenario: Health URL on an address the app does not publish
+- **WHEN** line 12 of `images/web/apps/site.yml` is `health: http://192.0.2.1:8080/health` and the app publishes port 8080 only as its `host_port`
+- **THEN** stead prints `images/web/apps/site.yml:12: health: the app does not publish 192.0.2.1:8080` and exits 1
 
-#### Scenario: App network other than own
-- **WHEN** line 16 of `images/web/apps/site.yml` is `network: host`
-- **THEN** stead prints `images/web/apps/site.yml:16: network: must be own, not host` and exits 1
+### Requirement: Network values
+An app's `network` SHALL be `own` or `host` when set. An app with `network: host` SHALL NOT set `host_port` or `publish`, because it uses the host's ports directly. An app with `network: own` SHALL have a name of at most 12 characters, because the name of its network interface is `st-<app>` and Linux allows 15 characters.
+
+#### Scenario: App network other than own or host
+- **WHEN** line 16 of `images/web/apps/site.yml` is `network: bridge`
+- **THEN** stead prints `images/web/apps/site.yml:16: network: must be own or host, not bridge` and exits 1
+
+#### Scenario: Host network with host_port
+- **WHEN** `images/web/apps/y.yml` sets `network: host` and, on line 3, `host_port: 9000` or `publish`
+- **THEN** stead prints `images/web/apps/y.yml:3: host_port: not allowed with network: host`, or the same for `publish`, and exits 1
+
+#### Scenario: Own network with a name of 13 characters
+- **WHEN** `images/web/apps/abcdefghijklm.yml` sets `network: own` on line 3
+- **THEN** stead prints `images/web/apps/abcdefghijklm.yml:3: network: own needs an app name of at most 12 characters, for the name of its network interface` and exits 1, but the name `abcdefghijkl`, of 12 characters, passes
+
+### Requirement: Env values
+An `env` value SHALL NOT hold a line break, because Podman reads the env file line by line. An `env` key SHALL NOT be empty, hold `=` or a line break, or start with `#`, a space or a tab, because Podman would read such a line as another key or as a comment. Any other key SHALL pass.
+
+#### Scenario: Environment key that Podman misreads
+- **WHEN** the `env` of `images/web/apps/y.yml` holds the keys `_OK1` and `discovery.type`, and on line 8 the key `A=B`, or a key that is empty, holds a line break, or starts with `#` or a space
+- **THEN** stead prints `images/web/apps/y.yml:8: env: bad key "A=B": a key holds no = or line break, and does not start with # or a space`, the same for each other bad key at its line, nothing for `_OK1` and `discovery.type`, and exits 1
+
+#### Scenario: Environment value with a line break
+- **WHEN** the `env` key `B` on line 7 of `images/web/apps/y.yml` has a value of two lines
+- **THEN** stead prints `images/web/apps/y.yml:7: env: B: the value holds a line break` and exits 1
 
 ### Requirement: Raw quadlet lines
-`quadlet` SHALL be a map from `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line whose key is `Image`, `UserNS` or `Volume` SHALL fail, with or without spaces around the key and the `=`, because stead sets those itself.
+`quadlet` SHALL be a map from `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line whose key is `Image`, `UserNS`, `Volume` or `PublishPort` SHALL fail, with or without spaces around the key and the `=`, because stead sets those itself. A `PodmanArgs` line that passes `-p`, `-P`, `--publish`, `--publish-all` or `--userns` SHALL fail for the same reason.
 
 #### Scenario: Raw Volume= line
 - **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `Volume=/srv:/srv`
 - **THEN** stead prints `images/web/apps/site.yml:21: quadlet: Volume= is set by stead` and exits 1
+
+#### Scenario: Raw PodmanArgs= line with --userns
+- **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `PodmanArgs=--init --userns=keep-id`
+- **THEN** stead prints `images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --userns, which is set by stead` and exits 1
 
 ### Requirement: Pod keys
 An app with `containers:` SHALL be a pod. Its top level SHALL hold only `containers`, `host_port`, `port` (the container port `host_port` publishes), `publish`, `network`, `rollback` and `autostart`, because Podman publishes ports and joins networks on the pod. A member key (`image`, `health`, `memory`, `cpus`, `volumes`, `env`, `secrets` or `quadlet`) at the top level SHALL fail. `containers` SHALL hold at least one member.
@@ -78,15 +105,27 @@ An app with `containers:` SHALL be a pod. Its top level SHALL hold only `contain
 - **THEN** stead prints `images/db/apps/forum.yml:3: containers: a pod needs at least one member` and exits 1
 
 ### Requirement: Pod members
-Each member SHALL hold only `image` (required), `port` (for a member nothing fronts), `health`, `memory` (required), `cpus`, `volumes`, `env`, `secrets` and `quadlet`. Members MAY name the same secret file. A pod-level key on a member (`host_port`, `publish`, `network`, `rollback` or `autostart`) SHALL fail.
+Each member SHALL hold only `name` (required), `image` (required), `health`, `memory` (required), `cpus`, `volumes`, `env`, `secrets` and `quadlet`. Two members of one pod SHALL NOT have the same `name`. Members MAY name the same secret. stead SHALL check each member against its own lines, also when another member is null. A pod-level key on a member (`host_port`, `port`, `publish`, `network`, `rollback` or `autostart`) SHALL fail.
 
 #### Scenario: Member sets host_port
 - **WHEN** a member of the pod app `images/db/apps/forum.yml` sets `host_port: 8081` on line 9
 - **THEN** stead prints `images/db/apps/forum.yml:9: host_port: set on the pod, not on a member` and exits 1
 
+#### Scenario: Member sets port
+- **WHEN** a member of the pod app `images/db/apps/forum.yml` sets `port: 5432` on line 20
+- **THEN** stead prints `images/db/apps/forum.yml:20: port: set on the pod, not on a member` and exits 1
+
 #### Scenario: Pod member without memory
-- **WHEN** the member that starts on line 17 of `images/db/apps/forum.yml` has no `memory`
-- **THEN** stead prints `images/db/apps/forum.yml:17: memory: required` and exits 1
+- **WHEN** the member that starts on line 18 of `images/db/apps/forum.yml` has no `memory`
+- **THEN** stead prints `images/db/apps/forum.yml:18: memory: required` and exits 1
+
+#### Scenario: Null member before a member with a bad name
+- **WHEN** the first member of `images/db/apps/forum.yml`, on line 2, is null and the second, on line 3, has `name: Bad`
+- **THEN** stead prints the three `required` failures at line 2 and `images/db/apps/forum.yml:3: name: want lowercase letters, digits and dashes, starting with a letter or digit: Bad`, and exits 1
+
+#### Scenario: Two members with one name
+- **WHEN** two members of the pod app `images/db/apps/forum.yml` have `name: app`, the second on line 19
+- **THEN** stead prints `images/db/apps/forum.yml:19: name: two members are named app` and exits 1
 
 ### Requirement: No host root in a pod
 `host_root` SHALL fail on a pod and on a member, because a pod runs in its own user namespace.
@@ -94,3 +133,17 @@ Each member SHALL hold only `image` (required), `port` (for a member nothing fro
 #### Scenario: host_root on a pod
 - **WHEN** line 2 of the pod app `images/db/apps/forum.yml` is `host_root: true`
 - **THEN** stead prints `images/db/apps/forum.yml:2: host_root: not allowed in a pod` and exits 1
+
+### Requirement: Names
+An app's name, which is its file name without `.yml`, and a member's `name` SHALL hold only lowercase letters, digits and dashes, and SHALL start with a letter or a digit, because they become unit and container names.
+
+#### Scenario: App name with an uppercase letter
+- **WHEN** the repo holds the app file `images/web/apps/Cache.yml`
+- **THEN** stead prints `images/web/apps/Cache.yml: app name: want lowercase letters, digits and dashes, starting with a letter or digit` and exits 1
+
+### Requirement: Autostart and rollback default to true
+An app with no `autostart` key SHALL start at boot, and an app with no `rollback` key SHALL roll the host back when it fails its boot check. `autostart: false` and `rollback: false` SHALL be the opt-outs.
+
+#### Scenario: Autostart and rollback default to true
+- **WHEN** `images/web/apps/y.yml` sets neither `autostart` nor `rollback`
+- **THEN** `y.container` holds `WantedBy=multi-user.target`, and the required boot check fails when `y.service` is not active

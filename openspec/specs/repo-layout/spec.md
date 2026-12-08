@@ -34,7 +34,7 @@ Each `images/<name>/` folder SHALL hold `image.yml`, and each `hosts/<name>/` fo
 - **THEN** stead prints `hosts/db1/host.yml: missing` and exits 1
 
 ### Requirement: Allowed entries
-A layer folder SHALL hold only `apps/`, `rootfs/` and `Containerfile`. An image folder SHALL hold only `image.yml`, `apps/`, `rootfs/` and `Containerfile`. A host folder SHALL hold only `host.yml`, `rootfs/`, `secrets/` and `age.key.age`, the host's private age key encrypted to the editor keys. Any other direct entry SHALL fail as `<path>: unexpected entry`. stead SHALL ignore entries whose name starts with a dot, and SHALL NOT check the contents of `rootfs/`, `secrets/` or an app's folder.
+A layer folder SHALL hold only `apps/`, `rootfs/` and `Containerfile`. An image folder SHALL hold only `image.yml`, `apps/`, `rootfs/` and `Containerfile`. A host folder SHALL hold only `host.yml`, `rootfs/`, `secrets/` and `age.key.age`, the host's private age key encrypted to the editor keys. Any other direct entry SHALL fail as `<path>: unexpected entry`. stead SHALL ignore entries whose name starts with a dot.
 
 #### Scenario: Unexpected entry in an image folder
 - **WHEN** the repo holds a file `images/web/notes.txt`
@@ -43,6 +43,13 @@ A layer folder SHALL hold only `apps/`, `rootfs/` and `Containerfile`. An image 
 #### Scenario: Dot entries and nested files are ignored
 - **WHEN** the repo holds `images/web/.editorconfig`, `images/web/apps/.keep`, `layers/base/rootfs/etc/motd` and `hosts/web1/secrets/app.env.sops`
 - **THEN** `stead check` reports nothing for them and exits 0
+
+### Requirement: Folder contents
+stead SHALL check the contents of `rootfs/`, `secrets/` and an app's folder only for the image-content rules, which are path clashes and generated paths, and for the source of a `config` volume, which SHALL exist in the app's folder.
+
+#### Scenario: Config volume source that does not exist
+- **WHEN** a `volumes` entry of `images/web/apps/site.yml` on line 7 is `config/nope.txt:/etc/site/conf.txt` and there is no `images/web/apps/site/nope.txt`
+- **THEN** stead prints `images/web/apps/site.yml:7: volumes: config/nope.txt:/etc/site/conf.txt: no apps/site/nope.txt` and exits 1
 
 ### Requirement: Apps folder
 An app SHALL be a file `apps/<name>.yml` in a layer or image folder, with an optional folder `apps/<name>/` beside it, the source of its `config` volumes. A folder in `apps/` with no file of its name SHALL fail. Any other entry in `apps/` SHALL fail as `<path>: unexpected entry`.
@@ -76,12 +83,19 @@ A layer SHALL be named at most once in an image's `imports`. A second entry SHAL
 - **WHEN** image `web` has `imports` entries `base` on line 6 and `base` on line 7
 - **THEN** stead prints `images/web/image.yml:7: imports: base is named twice` and exits 1
 
+### Requirement: Publish values
+A `publish` value SHALL have the form `ip:host:container[/proto]`, where an IPv6 address is in brackets, `host` and `container` are one port each, and `proto` is `tcp` (the default), `udp` or `sctp`. The address is required, so that no port opens on every interface by accident; a port range is not allowed. Any other value SHALL fail at its own line as `publish: want ip:host:container[/proto]`.
+
+#### Scenario: Bad publish value
+- **WHEN** a `publish` entry of `images/web/apps/site.yml` on line 4 is `0.0.0.0:8080:http`, `2222:22`, which has no address, or `127.0.0.1:7000-7001:7000-7001`, which is a port range
+- **THEN** stead prints `images/web/apps/site.yml:4: publish: want ip:host:container[/proto]` and exits 1
+
 ### Requirement: Unique host_port per image
-Each `host_port` SHALL be used by at most one of an image's apps, after image apps replace layer apps. stead SHALL report a duplicate once per image, at the `imports` line of that image's `image.yml`, or at line 1 when it has no `imports`, naming the image, the two apps and the port. Two images MAY use the same `host_port`.
+Each host port and protocol SHALL be used by at most one of an image's apps, after image apps replace layer apps. `host_port` takes its port on tcp, and a `publish` value takes its host port. stead SHALL report a clash once per pair of apps, at the `imports` line of that image's `image.yml`, or at line 1 when it has no `imports`, naming the image, the two apps, the port and the protocol. Two images MAY use the same host port.
 
 #### Scenario: Duplicate host_port across a layer and an image
 - **WHEN** layer `base` adds app `cache` on `host_port: 8080`, and image `web`, which imports `base`, has app `site` on `host_port: 8080`
-- **THEN** stead prints `images/web/image.yml:5: image web: apps cache and site both use host_port 8080` and exits 1
+- **THEN** stead prints `images/web/image.yml:5: image web: apps cache and site both use host port 8080/tcp` and exits 1
 
 #### Scenario: Same host_port in two images
 - **WHEN** image `web` has app `cache` on `host_port: 9500` and image `db` has app `cache` on `host_port: 9500`
@@ -89,4 +103,8 @@ Each `host_port` SHALL be used by at most one of an image's apps, after image ap
 
 #### Scenario: Pod host_port collides with another app
 - **WHEN** image `db` has no `imports`, its pod app `forum` sets `host_port: 8080` and its app `other` sets `host_port: 8080`
-- **THEN** stead prints `images/db/image.yml:1: image db: apps forum and other both use host_port 8080` and exits 1
+- **THEN** stead prints `images/db/image.yml:1: image db: apps forum and other both use host port 8080/tcp` and exits 1
+
+#### Scenario: Publish port collides with a host_port
+- **WHEN** image `web` has app `cache` with `publish: ["0.0.0.0:8080:80"]` and app `site` on `host_port: 8080`
+- **THEN** stead prints `images/web/image.yml:5: image web: apps cache and site both use host port 8080/tcp` and exits 1

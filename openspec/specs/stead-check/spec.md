@@ -1,7 +1,7 @@
 # stead-check Specification
 
 ## Purpose
-`stead check [dir]` validates a stead repo, by default the current folder, against every format rule, and reports every failure it finds with its file and line.
+`stead check [dir]` validates a stead repo, by default the current folder, against every format rule, renders its images and hosts, and reports every failure it finds with its file and line.
 
 ## Requirements
 ### Requirement: Report every failure
@@ -14,6 +14,17 @@
 #### Scenario: Faults in two files
 - **WHEN** `stead.yml` has an unknown key `colour` and a bad `editor_keys` entry, and `hosts/db1/host.yml` has no `hostname`
 - **THEN** stead prints all three failures, `hosts/db1/host.yml` first, and exits 1
+
+### Requirement: Render failures
+`stead check` SHALL also render, offline, every image and host that passed the format checks, and SHALL print each render failure among the others. It SHALL NOT render an image that failed a format check, nor a host of such an image.
+
+#### Scenario: Render failure beside a format failure
+- **WHEN** `hosts/db1/host.yml` has no `hostname`, and image `web` imports layers `base` and `extra`, which both hold `rootfs/etc/motd`
+- **THEN** stead prints `hosts/db1/host.yml:1: hostname: required` and then `layers/extra/rootfs/etc/motd: image web: layers base and extra both hold this file`, and exits 1
+
+#### Scenario: A broken image is not rendered
+- **WHEN** image `web` imports a layer `nope` that does not exist, and layers `base` and `extra`, which both hold `rootfs/etc/motd`
+- **THEN** stead prints only `images/web/image.yml:8: imports: no layer named nope` and exits 1
 
 ### Requirement: Unknown keys and wrong types
 A key that the file's format does not define SHALL fail as `<key>: unknown key`. A value of the wrong type SHALL fail naming the key, the type it wants and the value it got. A wrong value inside a list SHALL name the list's key.
