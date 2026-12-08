@@ -209,6 +209,39 @@ func TestBootCheck(t *testing.T) {
 			t.Errorf("exit %d, curl got %q; want exit 0 and one request for %s", r.exit, r.urls, url)
 		}
 	})
+	fronted := func(t *testing.T) render.Tree {
+		return image(t, "web", listed(caddyOn), appended(y, "caddy: {domain: y.example.com}\n"))
+	}
+	const port = "http://127.0.0.1:9000/"
+	t.Run("Caddy-fronted port answering 404 passes", func(t *testing.T) {
+		if r := bootCheck(t, fronted(t), required, fake{code: "404"}); r.exit != 0 || !slices.Equal(r.urls, []string{port}) {
+			t.Errorf("exit %d, curl got %q, stderr %q; want exit 0 and one request for %s", r.exit, r.urls, r.stderr, port)
+		}
+	})
+	t.Run("Caddy-fronted port answering 503 fails", func(t *testing.T) {
+		if r := bootCheck(t, fronted(t), required, fake{code: "503"}); r.exit != 1 || !strings.Contains(r.stderr, port) {
+			t.Errorf("exit %d, stderr %q; want exit 1 and %s named", r.exit, r.stderr, port)
+		}
+	})
+	t.Run("Caddy-fronted port that does not answer fails", func(t *testing.T) {
+		if r := bootCheck(t, fronted(t), required, fake{code: "000"}); r.exit != 1 {
+			t.Errorf("exit %d, want 1", r.exit)
+		}
+	})
+	t.Run("Health URL answering 404 fails", func(t *testing.T) {
+		if r := bootCheck(t, image(t, "db"), required, fake{code: "404"}); r.exit != 1 {
+			t.Errorf("exit %d, want 1", r.exit)
+		}
+	})
+	t.Run("Plugin check unit with rollback: false", func(t *testing.T) {
+		tree := image(t, "web", write("plugins/ntfy/plugin.yml", "app_settings: false\ncheck: [bell.service]\nrollback: false\n"))
+		if r := bootCheck(t, tree, required, fake{inactive: "bell.service", code: "200"}); r.exit != 0 {
+			t.Errorf("the required check exits %d, stderr %q; want 0", r.exit, r.stderr)
+		}
+		if r := bootCheck(t, tree, wanted, fake{inactive: "bell.service", code: "200"}); !strings.Contains(r.alertIn, "bell.service") {
+			t.Errorf("alert got stdin %q, want bell.service", r.alertIn)
+		}
+	})
 	t.Run("Health URL with shell characters", func(t *testing.T) {
 		const url = "http://127.0.0.1:8080/a'$(id)&x=;y"
 		tree := image(t, "web", replace(site, "health: http://127.0.0.1:8080/health", `health: "`+url+`"`))

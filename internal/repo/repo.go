@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/xeome/stead/internal/plugins"
 )
 
 // Line is 0 for a layout fault that has no line.
@@ -35,8 +37,9 @@ func (f Failure) String() string {
 }
 
 type checker struct {
-	root  string
-	fails []Failure
+	root    string
+	fails   []Failure
+	appKeys map[string]bool
 }
 
 func (c *checker) fail(rel string, line int, format string, a ...any) {
@@ -62,7 +65,9 @@ type Image struct {
 	DataRoot  string
 	Network   string
 	Layers    []Layer // in import order
-	Apps      []*App  // the layers' apps with the image's own on top, by name
+	Apps      []*App
+	Plugins   []*PluginUse
+	Caddy     *plugins.Caddy
 	OK        bool
 	Public    bool
 }
@@ -87,7 +92,12 @@ type App struct {
 	OwnNetwork, HostNetwork bool // network: own, network: host
 	Rollback, Autostart     bool
 	Containers              []Container // one, unless Pod
+	Plugins                 map[string]any
 	hostPorts               []hostPort
+	rel                     string
+	node                    *yaml.Node
+	pluginKeys              map[string]*yaml.Node
+	caddy                   *plugins.Site
 }
 
 type hostPort struct {
@@ -213,6 +223,7 @@ func (c *checker) check(wantVersion string) *Repo {
 	}
 	r := &Repo{Images: map[string]*Image{}, Hosts: map[string]*Host{}, EditorKeys: editors}
 
+	all, pluginOK := c.plugins()
 	layerApps := map[string]map[string]*App{}
 	layerOK := map[string]bool{}
 	for _, l := range sorted(layers) {
@@ -233,10 +244,13 @@ func (c *checker) check(wantVersion string) *Repo {
 		}
 		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), Address: f.Address, Fedora: f.Fedora, Update: f.Update,
 			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network, Public: f.Registry == "public"}
-		c.compose(img, rel+"/image.yml", m, f.Imports, layers, layerApps, c.apps(rel+"/apps"))
+		c.compose(img, rel+"/image.yml", m, &f, layers, layerApps, c.apps(rel+"/apps"), all)
 		img.OK = len(c.fails) == n
 		for _, l := range img.Layers {
 			img.OK = img.OK && layerOK[l.Name]
+		}
+		for _, u := range img.Plugins {
+			img.OK = img.OK && pluginOK[u.Name]
 		}
 		r.Images[i] = img
 	}
@@ -309,7 +323,8 @@ func (c *checker) apps(rel string) map[string]*App {
 	return apps
 }
 
-func (c *checker) compose(img *Image, rel string, m *yaml.Node, imports []string, layers map[string]bool, layerApps map[string]map[string]*App, own map[string]*App) {
+func (c *checker) compose(img *Image, rel string, m *yaml.Node, f *imageFile, layers map[string]bool, layerApps map[string]map[string]*App, own map[string]*App, all map[string]*Plugin) {
+	imports := f.Imports
 	line := keyLine(m, "imports")
 	apps := map[string]*App{}
 	from := map[string]string{}
@@ -336,6 +351,7 @@ func (c *checker) compose(img *Image, rel string, m *yaml.Node, imports []string
 		}
 	}
 	maps.Copy(apps, own)
+	apps = c.listed(img, rel, m, f.Plugins.Caddy, all, apps)
 	used := map[hostPort]string{}
 	told := map[string]bool{}
 	for _, n := range slices.Sorted(maps.Keys(apps)) {
@@ -358,6 +374,7 @@ func (c *checker) compose(img *Image, rel string, m *yaml.Node, imports []string
 			}
 		}
 	}
+	c.appsListed(img)
 }
 
 // emptyMap stands in for a file with no keys, so every key is missing at line 1.
@@ -403,7 +420,9 @@ func (c *checker) loadAs(rel string, pick func(m *yaml.Node) any) *yaml.Node {
 	case err == nil, errors.Is(err, io.EOF):
 	case errors.As(err, &te):
 		for _, e := range te.Errors {
-			c.yamlFail(rel, m, used, e)
+			if !c.pluginKey(e) {
+				c.yamlFail(rel, m, used, e)
+			}
 		}
 	default:
 		c.yamlFail(rel, m, used, err.Error())

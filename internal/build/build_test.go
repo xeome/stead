@@ -99,18 +99,19 @@ func shared(t *testing.T, name string, l build.Labels, muts ...mutation) context
 		t.Fatalf("render: %v", fails)
 	}
 	dir := t.TempDir()
-	units, err := build.Shared(dir, r.Images[name], levels, l)
+	units, err := build.Shared(dir, r.Images[name], levels, l, pin)
 	return read(t, dir, units, err)
 }
 
 func host(t *testing.T, name string, muts ...mutation) context {
 	t.Helper()
-	tree, fails := render.Host(load(t, muts...), name)
+	r := load(t, muts...)
+	tree, fails := render.Host(r, name)
 	if len(fails) > 0 {
 		t.Fatalf("render: %v", fails)
 	}
 	dir := t.TempDir()
-	units, err := build.Host(dir, baseID, tree, clean)
+	units, err := build.Host(dir, baseID, r.Images[r.Hosts[name].Image], tree, clean)
 	return read(t, dir, units, err)
 }
 
@@ -135,7 +136,7 @@ func (c context) reports(u hostfiles.Unit) bool { return slices.Contains(c.units
 func run(t *testing.T, script string, real bool, fakes map[string]string) (log []string, out string, code int) {
 	t.Helper()
 	bin, logFile := t.TempDir(), filepath.Join(t.TempDir(), "log")
-	for _, name := range []string{"dnf", "uname", "curl", "sha256sum", "chmod", "rm", "systemctl", "semanage", "quadlet", "systemd-analyze", "bootc", "rpm"} {
+	for _, name := range []string{"dnf", "uname", "curl", "sha256sum", "chmod", "rm", "systemctl", "semanage", "quadlet", "systemd-analyze", "bootc", "rpm", "caddy"} {
 		body := "#!/bin/sh\necho \"" + name + " $*\" >>\"$LOG\"\n" + fakes[name] + "\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -291,7 +292,7 @@ func TestSharedLevelOrder(t *testing.T) {
 		t.Fatalf("render: %v", fails)
 	}
 	dir := t.TempDir()
-	c := read(t, dir, nil, discard(build.Shared(dir, r.Images["web"], levels[len(levels)-1:], clean)))
+	c := read(t, dir, nil, discard(build.Shared(dir, r.Images["web"], levels[len(levels)-1:], clean, pin)))
 	if !slices.Contains(c.lines(), "RUN useradd -r app") || slices.Contains(c.lines(), "RUN dnf -y install htop") {
 		t.Errorf("the build of the image's level alone does not run that level's fragment, and only it:\n%s", c.file)
 	}
@@ -493,6 +494,16 @@ func TestSharedUnits(t *testing.T) {
 			t.Errorf("exit %d after %q, want a failure at the first systemctl", code, log)
 		}
 	})
+}
+
+func TestPluginCheckOfAppService(t *testing.T) {
+	c := shared(t, "web", clean, write("plugins/ntfy/plugin.yml", "app_settings: false\ncheck: [bell.service]\n"),
+		write("plugins/ntfy/apps/bell.yml", "image: registry.example.com/bell:1\nmemory: 32M\n"))
+	// As systemctl does: quadlet makes an app's service at boot, so the build has no unit file for it.
+	missing := `case " $* " in *" bell.service "*) echo "Unit bell.service does not exist" >&2; exit 1;; esac`
+	if log, out, code := run(t, c.script(t, -3), false, map[string]string{"systemctl": missing}); code != 0 {
+		t.Errorf("exit %d after:\n%s\n%s", code, strings.Join(log, "\n"), out)
+	}
 }
 
 func TestSharedChecks(t *testing.T) {

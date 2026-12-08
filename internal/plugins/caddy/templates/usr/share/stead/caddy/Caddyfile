@@ -1,0 +1,15 @@
+import /etc/stead/caddy/*
+{{range $app := .apps}}{{with index $app "caddy"}}
+{{.domain}} {
+{{- with index . "allow_from"}}
+	@outside not remote_ip{{range index $.settings.address_sets .}} {{.}}{{end}}
+	handle @outside {
+		abort
+	}
+{{- end}}
+{{- range index . "lines"}}
+	{{.}}
+{{- end}}
+	reverse_proxy 127.0.0.1:{{$app.host_port}}
+}
+{{end}}{{end}}

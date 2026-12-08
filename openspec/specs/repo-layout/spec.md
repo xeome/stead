@@ -1,18 +1,18 @@
 # repo-layout Specification
 
 ## Purpose
-A stead repo is a folder tree of layers, images and hosts. This spec states which entries stead reads, which it requires, and how an image gathers its apps from the layers it imports.
+A stead repo is a folder tree of layers, images, hosts and local plugins. This spec states which entries stead reads, which it requires, and how an image gathers its apps from the layers it imports.
 
 ## Requirements
 ### Requirement: Root entries
-A stead repo SHALL have a `stead.yml` file at its root. `layers/`, `images/` and `hosts/` SHALL be optional folders. stead SHALL ignore every other root entry, `plugins/` included, so a repo can keep folders of its own.
+A stead repo SHALL have a `stead.yml` file at its root. `layers/`, `images/` and `hosts/` SHALL be optional folders. `plugins/` SHALL be an optional folder of local plugins. stead SHALL ignore every other root entry, so a repo can keep folders of its own.
 
 #### Scenario: Missing stead.yml
 - **WHEN** the repo has no `stead.yml` and the user runs `stead check`
 - **THEN** stead prints `stead.yml: missing` and exits 1
 
 #### Scenario: Other root entries are ignored
-- **WHEN** the repo root holds `README.md`, `tests/smoke.sh` and `plugins/ntfy/plugin.yml`
+- **WHEN** the repo root holds `README.md` and `tests/smoke.sh`
 - **THEN** `stead check` reports nothing for them and exits 0
 
 ### Requirement: Kind folders hold folders
@@ -63,7 +63,7 @@ An app SHALL be a file `apps/<name>.yml` in a layer or image folder, with an opt
 - **THEN** stead prints `images/web/apps/notes.txt: unexpected entry` and exits 1
 
 ### Requirement: Image apps
-An image's apps SHALL be the apps of the layers it imports plus its own. An image app SHALL replace a layer app of the same name as a whole.
+An image's apps SHALL be the apps of the plugins that ship in it, plus the apps of the layers it imports, plus its own. A layer app SHALL replace a plugin app of the same name, and an image app SHALL replace a plugin or layer app of the same name, as a whole.
 
 #### Scenario: Image app replaces a layer app
 - **WHEN** layer `base` has app `x` on `host_port: 9000`, image `web` imports `base`, has its own app `x` on `host_port: 9001` and app `y` on `host_port: 9000`

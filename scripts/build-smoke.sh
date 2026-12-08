@@ -48,11 +48,13 @@ export CONTAINERS_REGISTRIES_CONF=$tmp/registries.conf
 repo=$tmp/repo
 units=usr/lib/systemd/system
 mkdir -p "$repo"/layers/base/rootfs/{etc,$units} "$repo"/images/app/{apps,rootfs/etc/systemd/system/web.service.d,rootfs/$units} \
-	"$repo"/hosts/one/rootfs/{usr/share/private,etc/systemd/system} "$repo"/hosts/two
+	"$repo"/hosts/one/rootfs/{usr/share/private,etc/systemd/system,etc/stead/caddy} "$repo"/hosts/two
 echo "version: 0.1.0" >"$repo/stead.yml"
 echo "local.conf" >"$repo/.gitignore"
-printf 'address: %s/stead/app\nfedora: 44\nregistry: public\nimports:\n  - base\n' "$addr" >"$repo/images/app/image.yml"
-printf 'image: %s\nmemory: 64M\n' "$app" >"$repo/images/app/apps/web.yml"
+caddy_module=github.com/mholt/caddy-ratelimit
+printf 'address: %s/stead/app\nfedora: 44\nregistry: public\nimports:\n  - base\nplugins:\n  caddy: {version: 2.10.2, modules: [%s@v0.1.0]}\n' "$addr" "$caddy_module" >"$repo/images/app/image.yml"
+printf 'image: %s\nmemory: 64M\nport: 5000\nhost_port: 8000\ncaddy: {domain: app.example.com}\n' "$app" >"$repo/images/app/apps/web.yml"
+printf 'one-snippet.example.com {\n\trespond "one"\n}\n' >"$repo/hosts/one/rootfs/etc/stead/caddy/one.caddy"
 echo "Smoke." >"$repo/images/app/rootfs/etc/issue"
 echo "ignored" >"$repo/images/app/rootfs/etc/local.conf"
 echo "RUN mkdir -m 0700 /usr/share/private" >"$repo/layers/base/Containerfile"
@@ -134,6 +136,16 @@ done
 in_image "$shared" 'grep -q "^/var/lib/stead(/.\*)? .*container_file_t" /etc/selinux/targeted/contexts/files/file_contexts.local' || fail "the data root has no SELinux label"
 in_image "$shared" "grep -q '^Image=$addr/app@sha256:' /usr/share/containers/systemd/web.container" || fail "the app image is not pinned to a digest"
 
+grep -qxF "app: caddy on: an app sets caddy" "$tmp/report" || fail "the report does not hold caddy on: $(cat "$tmp/report")"
+grep -qxF "app: caddy.service on: plugin caddy checks it at boot" "$tmp/report" || fail "the report does not hold caddy.service on: $(cat "$tmp/report")"
+[ "$(enabled "$shared" caddy.service)" = enabled ] || fail "caddy.service is not enabled"
+in_image "$shared" "caddy build-info | grep -qF $caddy_module" || fail "/usr/bin/caddy is not built with $caddy_module"
+in_image "$shared" 'getent passwd caddy >/dev/null' || fail "the image has no caddy user"
+in_image "$shared" 'out=$(systemd-analyze verify caddy.service 2>&1) && [ -z "$out" ] || { printf "%s\n" "$out" >&2; exit 1; }' || fail "systemd-analyze verify caddy.service failed"
+in_image "$shared" 'semanage boolean -l -C | grep -q "^httpd_can_network_connect *(on"' || fail "httpd_can_network_connect is not on"
+in_image "$one" 'caddy adapt --config /usr/share/stead/caddy/Caddyfile 2>/dev/null | grep -q one-snippet.example.com' || fail "host one's Caddy snippet is not imported"
+! grep -q var-tmpfiles "$tmp/log" || fail "bootc container lint warns about /var: $(grep var-tmpfiles "$tmp/log")"
+
 # The fragment made the folder 0700. The host's file in it must not reset that.
 got=$(in_image "$one" 'stat -c "%a %u:%g" /usr/share/private; stat -c "%u:%g" /usr/share/private/note /etc/motd /etc/issue /usr/libexec/stead/update /etc/hostname')
 [ "$got" = "700 0:0"$'\n0:0\n0:0\n0:0\n0:0\n0:0' ] || fail "modes and owners in host one: $got"
@@ -166,6 +178,10 @@ while read -r host digest; do
 	[ "$digest" = "$(skopeo inspect --format '{{.Digest}}' "docker://$addr/stead/app:$host")" ] || fail "host $host: stead push printed $digest, and the registry holds another digest"
 done <"$tmp/pushed"
 echo "build-smoke: ok, stead push"
+
+mkdir -p "$repo/hosts/two/rootfs/etc/stead/caddy"
+printf 'bad {\n' >"$repo/hosts/two/rootfs/etc/stead/caddy/bad.caddy"
+fails "a host Caddy snippet that caddy adapt rejects" "Error: /usr/share/stead/caddy/Caddyfile:"
 
 mkdir -p "$repo/hosts/two/rootfs/etc/systemd/system"
 printf '[Service]\nExecStart=/usr/bin/true\nBogus=1\n' >"$repo/hosts/two/rootfs/etc/systemd/system/bad.service"

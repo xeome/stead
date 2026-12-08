@@ -1,0 +1,2 @@
+app_settings: true
+check: [caddy.service]

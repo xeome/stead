@@ -114,6 +114,21 @@ func installs(t render.Tree) []string {
 	return out
 }
 
+func generated(t render.Tree, unit string) bool {
+	sources := []string{strings.TrimSuffix(unit, ".service") + ".container"}
+	if pod, ok := strings.CutSuffix(unit, "-pod.service"); ok {
+		sources = append(sources, pod+".pod")
+	}
+	for _, d := range quadletDirs {
+		for _, s := range sources {
+			if _, ok := t[d+s]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A unit in /etc wins over a mask in /usr/lib.
 func masks(t render.Tree) map[string]string {
 	out := map[string]string{}
@@ -198,7 +213,7 @@ func varCheck(paths []string) []string {
 	return append(out, "PATHS")
 }
 
-func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hostfiles.Unit, error) {
+func Shared(dir string, img *repo.Image, levels []render.Level, l Labels, pin func(ref string) (string, error)) ([]hostfiles.Unit, error) {
 	s := hostfiles.Settings{Update: img.Update, Registry: hostfiles.Registry(img.Address)}
 	scratch, err := os.MkdirTemp("", "stead-hostfiles")
 	if err != nil {
@@ -215,8 +230,29 @@ func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hos
 	report = append(report, hostfiles.Unit{Name: "greenboot-healthcheck.service", On: true, Reason: "runs the boot checks"})
 
 	var b strings.Builder
+	pkgs := packages
+	if c := img.Caddy; c != nil {
+		// Fedora's package brings the caddy user and unit; the binary is built with the modules.
+		builder := "docker.io/library/caddy:" + c.Version + "-builder"
+		digest, err := pin(builder)
+		if err != nil {
+			return nil, fmt.Errorf("cannot pin %s: %w", builder, err)
+		}
+		args := []string{"CGO_ENABLED=0", "xcaddy", "build", "v" + c.Version}
+		for _, m := range c.Modules {
+			args = append(args, "--with", m)
+		}
+		fmt.Fprintf(&b, "FROM docker.io/library/caddy@%s AS caddy\nRUN %s --output /usr/bin/caddy\n", digest, words(args))
+		pkgs = slices.Clone(packages)
+		pkgs[0] += " caddy"
+		pkgs[len(pkgs)-1] += " /var/lib/caddy"
+	}
 	fmt.Fprintf(&b, "FROM quay.io/fedora/fedora-bootc:%d\n", img.Fedora)
-	b.WriteString(run("", packages...) + "ADD hostfiles.tar /\n")
+	b.WriteString(run("", pkgs...))
+	if img.Caddy != nil {
+		b.WriteString("COPY --from=caddy /usr/bin/caddy /usr/bin/caddy\n")
+	}
+	b.WriteString("ADD hostfiles.tar /\n")
 	merged, from := render.Tree{}, map[string]string{}
 	for i, lv := range levels {
 		t := lv.Tree
@@ -241,6 +277,14 @@ func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hos
 	for _, u := range installs(merged) {
 		report = append(report, hostfiles.Unit{Name: u, On: true, Reason: shipped})
 	}
+	// A plugin's unit may come from a package, outside the levels.
+	for _, p := range img.Plugins {
+		for _, u := range p.Check {
+			if p.On && !generated(merged, u) && !slices.ContainsFunc(report, func(r hostfiles.Unit) bool { return r.Name == u }) {
+				report = append(report, hostfiles.Unit{Name: u, On: true, Reason: "plugin " + p.Name + " checks it at boot"})
+			}
+		}
+	}
 	masked := masks(merged)
 	report, enable := switched(append(report, disable...), masked, func(mask string) string { return from[mask] })
 	var switches []string
@@ -264,7 +308,7 @@ func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hos
 }
 
 // base is the image ID of the shared image.
-func Host(dir, base string, tree render.Tree, l Labels) ([]hostfiles.Unit, error) {
+func Host(dir, base string, img *repo.Image, tree render.Tree, l Labels) ([]hostfiles.Unit, error) {
 	if err := archive(tree, filepath.Join(dir, "host.tar")); err != nil {
 		return nil, err
 	}
@@ -285,6 +329,10 @@ func Host(dir, base string, tree render.Tree, l Labels) ([]hostfiles.Unit, error
 		checks = append(checks, quadletCheck...)
 	}
 	checks = append(checks, verifyCheck(regular(tree), masked)...)
+	// On the final config, with the host's snippets in /etc/stead/caddy/.
+	if img.Caddy != nil {
+		checks = append(checks, "caddy adapt --config /usr/share/stead/caddy/Caddyfile >/dev/null")
+	}
 	text := "FROM " + base + "\nADD host.tar /\n" + run(tmpfs, checks...) + l.lines()
 	return report, os.WriteFile(filepath.Join(dir, "Containerfile"), []byte(text), 0o644)
 }

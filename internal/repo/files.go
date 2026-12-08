@@ -16,6 +16,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/xeome/stead/internal/plugins"
 )
 
 type steadFile struct {
@@ -25,14 +27,17 @@ type steadFile struct {
 }
 
 type imageFile struct {
-	Address  string         `yaml:"address"`
-	Fedora   int            `yaml:"fedora"`
-	Update   string         `yaml:"update"`
-	DataRoot string         `yaml:"data_root"`
-	Imports  []string       `yaml:"imports"`
-	Plugins  map[string]any `yaml:"plugins"`
-	Registry string         `yaml:"registry"`
-	Network  string         `yaml:"network"`
+	Address  string   `yaml:"address"`
+	Fedora   int      `yaml:"fedora"`
+	Update   string   `yaml:"update"`
+	DataRoot string   `yaml:"data_root"`
+	Imports  []string `yaml:"imports"`
+	Plugins  struct {
+		Caddy  *plugins.Caddy `yaml:"caddy"`
+		Others map[string]any `yaml:",inline"` // only the plugin's templates read them
+	} `yaml:"plugins"`
+	Registry string `yaml:"registry"`
+	Network  string `yaml:"network"`
 }
 
 type hostFile struct {
@@ -203,7 +208,7 @@ func (c *checker) appFile(rel, name string) *App {
 		Name: name, File: filepath.Join(c.root, rel), Dir: filepath.Join(c.root, strings.TrimSuffix(rel, ".yml")),
 		Pod: isPod, Port: s.Port, HostPort: sh.HostPort, Publish: sh.Publish, OwnNetwork: sh.Network == "own", HostNetwork: sh.Network == "host",
 		Rollback: !has(m, "rollback") || sh.Rollback, Autostart: !has(m, "autostart") || sh.Autostart,
-		Containers: []Container{s.Container},
+		Containers: []Container{s.Container}, rel: rel, node: m,
 	}
 	if sh.HostPort != 0 {
 		a.hostPorts = append(a.hostPorts, hostPort{sh.HostPort, "tcp"})
@@ -222,8 +227,10 @@ func (c *checker) appFile(rel, name string) *App {
 	if sh.Network != "" && sh.Network != "own" && sh.Network != "host" {
 		c.fail(rel, keyLine(m, "network"), "network: must be own or host, not %s", sh.Network)
 	}
+	c.appPlugins(rel, m, a)
+	// host_port is then the port that the app listens on, on the host.
 	if a.HostNetwork {
-		for _, k := range []string{"host_port", "publish"} {
+		for _, k := range []string{"port", "publish"} {
 			if has(m, k) {
 				c.fail(rel, keyLine(m, k), "%s: not allowed with network: host", k)
 			}
@@ -233,7 +240,7 @@ func (c *checker) appFile(rel, name string) *App {
 	if a.OwnNetwork && len(name) > 12 {
 		c.fail(rel, keyLine(m, "network"), "network: own needs an app name of at most 12 characters, for the name of its network interface")
 	}
-	if has(m, "host_port") && !has(m, "port") {
+	if has(m, "host_port") && !has(m, "port") && !a.HostNetwork {
 		c.fail(rel, keyLine(m, "host_port"), "port: required, because host_port is set")
 	}
 	if !isPod {
@@ -248,7 +255,7 @@ func (c *checker) appFile(rel, name string) *App {
 	if key, _ := pair(m, "host_root"); key != nil {
 		c.fail(rel, key.Line, "host_root: not allowed in a pod")
 	}
-	if has(m, "port") && !has(m, "host_port") {
+	if has(m, "port") && !has(m, "host_port") && !a.HostNetwork {
 		c.fail(rel, keyLine(m, "port"), "host_port: required, because the pod sets port")
 	}
 	members := at(m, "containers")

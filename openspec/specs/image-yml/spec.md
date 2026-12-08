@@ -5,7 +5,7 @@ images/<name>/image.yml defines one shared host image: where it is pushed, its F
 
 ## Requirements
 ### Requirement: image.yml keys
-`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings, whose contents stead check does not read), `registry` (optional) and `network` (optional).
+`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings; Caddy's settings are checked as the caddy spec states, and a local plugin's settings are read only by its templates), `registry` (optional) and `network` (optional).
 
 #### Scenario: image.yml without fedora
 - **WHEN** `images/db/image.yml` holds only `address: registry.example.com/stead/db`
@@ -16,7 +16,7 @@ images/<name>/image.yml defines one shared host image: where it is pushed, its F
 - **THEN** stead prints `images/web/image.yml:2: fedora: want a whole number, got "forty"` and exits 1
 
 #### Scenario: Plugin settings are not checked
-- **WHEN** image `db` sets `plugins: {ntfy: {topic: example, priority: [high, 5]}}`
+- **WHEN** image `db` sets `plugins: {ntfy: {topic: example, priority: [high, 5]}}`, and `ntfy` is a local plugin
 - **THEN** `stead check` exits 0
 
 ### Requirement: Address is registry/path

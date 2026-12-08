@@ -1,7 +1,7 @@
 # stead-build Specification
 
 ## Purpose
-`stead build [image...]` builds the images of a stead repo on the build machine with podman: one shared image per image, and on top of it one thin image per host, ready to push. This spec states what the build runs, what the images hold, which checks fail a build and what stead prints. The `Containerfile` of a layer or an image is a fragment, which the shared build runs after the files of that level. A fragment is for packages, symlinks, SELinux contexts and users. It is not for `FROM` or `ENTRYPOINT`, for removing podman, greenboot or bootc, or for changing a file that stead writes. Pushing and installing an image, plugins, and a build for another architecture are not part of it.
+`stead build [image...]` builds the images of a stead repo on the build machine with podman: one shared image per image, and on top of it one thin image per host, ready to push. This spec states what the build runs, what the images hold, which checks fail a build and what stead prints. The `Containerfile` of a layer or an image is a fragment, which the shared build runs after the files of that level. A fragment is for packages, symlinks, SELinux contexts and users. It is not for `FROM` or `ENTRYPOINT`, for removing podman, greenboot or bootc, or for changing a file that stead writes. The files of the plugins that ship and Caddy's builder stage are part of it. Pushing and installing an image, and a build for another architecture, are not part of it.
 
 ## Requirements
 ### Requirement: Check before build
@@ -53,10 +53,10 @@ The shared image SHALL hold greenboot from Fedora's packages, without `greenboot
 - **THEN** it downloads `sops-v3.13.3.linux.arm64` and checks it against `53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77`
 
 ### Requirement: Levels and fragments
-After the packages the shared image SHALL hold stead's host files, and then each level in build order: the layers in import order, then the image. For each level the build SHALL add the level's files and then run its fragment as written. The build SHALL switch no unit and run no check before the last level.
+After the packages the shared image SHALL hold stead's host files, and then each level in build order: the plugins that ship, by name, then the layers in import order, then the image. For each level the build SHALL add the level's files and then run its fragment as written. The build SHALL switch no unit and run no check before the last level.
 
 #### Scenario: Fragment after its level's files
-- **WHEN** image `web` imports layer `base`, which holds `rootfs/etc/motd` and a `Containerfile` with `RUN dnf -y install htop`, and `images/web/Containerfile` holds `RUN useradd -r app`
+- **WHEN** image `web` lists plugin `ntfy`, which has no files, and imports layer `base`, which holds `rootfs/etc/motd` and a `Containerfile` with `RUN dnf -y install htop`, and `images/web/Containerfile` holds `RUN useradd -r app`
 - **THEN** the shared build adds the host files, then `/etc/motd`, runs `RUN dnf -y install htop`, adds the files of image `web` and runs `RUN useradd -r app`, before it switches a unit or runs a check
 
 ### Requirement: Files that stead adds
@@ -71,7 +71,7 @@ Every file that stead adds to an image SHALL be owned by root. A folder that the
 - **THEN** its build adds `/etc/hostname` and the two files under `/usr/share/stead/secrets/` to the shared image, and nothing else
 
 ### Requirement: Units
-The shared build SHALL enable `stead-secrets.service` and `greenboot-healthcheck.service`, `stead-update.timer` when `image.yml` sets `update`, and every unit with an `[Install]` section that a `rootfs/` holds in `/usr/lib/systemd/system` or `/etc/systemd/system`. It SHALL disable `bootc-fetch-apply-updates.timer`. A host build SHALL enable such units of the host's `rootfs/`. A unit that cannot be enabled SHALL fail the build.
+The shared build SHALL enable `stead-secrets.service` and `greenboot-healthcheck.service`, `stead-update.timer` when `image.yml` sets `update`, the check units of each plugin that ships, and every unit with an `[Install]` section that a `rootfs/` holds in `/usr/lib/systemd/system` or `/etc/systemd/system`. It SHALL disable `bootc-fetch-apply-updates.timer`. A host build SHALL enable such units of the host's `rootfs/`. A unit that cannot be enabled SHALL fail the build.
 #### Scenario: rootfs unit with an Install section
 - **WHEN** layer `base` of image `web` holds `rootfs/usr/lib/systemd/system/hello.service` with an `[Install]` section and `plain.service` without one
 - **THEN** the shared build enables `hello.service` and not `plain.service`, and disables `bootc-fetch-apply-updates.timer`

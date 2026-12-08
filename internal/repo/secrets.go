@@ -148,6 +148,22 @@ func (c *checker) hostSecrets(h *Host, img *Image, rel string) {
 			}
 		}
 	}
+	for _, u := range img.Plugins {
+		if !u.On {
+			continue
+		}
+		names := u.Secrets
+		if u.Name == "caddy" && img.Caddy != nil {
+			names = append(slices.Clone(names), img.Caddy.Secrets...)
+		}
+		for _, n := range names {
+			f := n + ".env.sops"
+			if have[f] == nil && !told[f] {
+				told[f] = true
+				c.fail(rel, 0, "secrets/%s: missing, plugin %s lists secret %s", f, u.Name, n)
+			}
+		}
+	}
 	if img.Public {
 		return
 	}

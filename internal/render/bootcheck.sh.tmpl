@@ -2,7 +2,8 @@
 # Written by stead.
 deadline=$(($(date +%s) + 180))
 units=({{range .Units}} {{sh .}}{{end}} )
-urls=({{range .URLs}} {{sh .}}{{end}} )
+urls=({{range .URLs}} {{sh .URL}}{{end}} )
+wants=({{range .URLs}} {{sh .Want}}{{end}} )
 failed=
 declare -A restarts
 for u in "${units[@]}"; do
@@ -15,7 +16,8 @@ for u in "${units[@]}"; do
 done
 # Each URL is polled in its own shell, so a slow one does not use up the time of the others.
 unhealthy=$(
-	for url in "${urls[@]}"; do
+	for i in "${!urls[@]}"; do
+		url=${urls[$i]} want=${wants[$i]}
 		(
 			while :; do
 				left=$((deadline - $(date +%s)))
@@ -23,7 +25,7 @@ unhealthy=$(
 					echo "$url is not healthy"
 					break
 				fi
-				[[ $(curl -k -s -o /dev/null -m "$((left < 5 ? left : 5))" -w '%{http_code}' "$url") = 2?? ]] && break
+				[[ $(curl -k -s -o /dev/null -m "$((left < 5 ? left : 5))" -w '%{http_code}' "$url") = $want ]] && break
 				left=$((deadline - $(date +%s)))
 				[ "$left" -gt 0 ] && sleep "$((left < 5 ? left : 5))"
 			done

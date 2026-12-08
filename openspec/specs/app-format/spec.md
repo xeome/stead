@@ -5,18 +5,22 @@ An app file, apps/<name>.yml in a layer or an image, defines one container or on
 
 ## Requirements
 ### Requirement: Single container keys
-A single-container app SHALL use only the keys `image` (required), `port`, `host_port`, `publish` (list of `ip:host:container[/proto]` values), `volumes`, `env`, `memory` (required), `cpus`, `health`, `rollback`, `autostart`, `host_root`, `network`, `secrets` and `quadlet`. Any other key SHALL fail.
+A single-container app SHALL use only the keys `image` (required), `port`, `host_port`, `publish` (list of `ip:host:container[/proto]` values), `volumes`, `env`, `memory` (required), `cpus`, `health`, `rollback`, `autostart`, `host_root`, `network`, `secrets` and `quadlet`, and a key named after a plugin that takes app settings. Any other key SHALL fail.
 
 #### Scenario: App without memory
 - **WHEN** `images/web/apps/y.yml` has no `memory` key
 - **THEN** stead prints `images/web/apps/y.yml:1: memory: required` and exits 1
 
 #### Scenario: Unknown app key
-- **WHEN** line 2 of `images/web/apps/y.yml` is `caddy: {domain: files.example.com}`
-- **THEN** stead prints `images/web/apps/y.yml:2: caddy: unknown key` and exits 1
+- **WHEN** line 2 of `images/web/apps/y.yml` is `caddy: {domain: files.example.com}`, and image `web` does not list `caddy`
+- **THEN** stead prints `images/web/apps/y.yml:2: caddy: image web does not list plugin caddy` and exits 1, and once `web` lists `caddy` the key passes
+
+#### Scenario: App key that no plugin defines
+- **WHEN** line 2 of `images/web/apps/y.yml` is `colour: red`, and no plugin is named `colour`
+- **THEN** stead prints `images/web/apps/y.yml:2: colour: unknown key` and exits 1
 
 ### Requirement: Port with host_port
-An app that sets `host_port` SHALL set `port`, the container port that `host_port` publishes. A pod that sets `port` at its top level SHALL set `host_port`.
+An app that sets `host_port` SHALL set `port`, the container port that `host_port` publishes. A pod that sets `port` at its top level SHALL set `host_port`. Neither rule applies to an app with `network: host`.
 
 #### Scenario: Single app with host_port and no port
 - **WHEN** `images/web/apps/y.yml` sets `host_port: 9000` on line 2 and has no `port`
@@ -53,15 +57,23 @@ Each `volumes` entry SHALL take one of three forms: `data[/sub]:path[:ro]` (the 
 - **THEN** stead prints `images/web/apps/site.yml:12: health: the app does not publish 192.0.2.1:8080` and exits 1
 
 ### Requirement: Network values
-An app's `network` SHALL be `own` or `host` when set. An app with `network: host` SHALL NOT set `host_port` or `publish`, because it uses the host's ports directly. An app with `network: own` SHALL have a name of at most 12 characters, because the name of its network interface is `st-<app>` and Linux allows 15 characters.
+An app's `network` SHALL be `own` or `host` when set. An app with `network: host` SHALL NOT set `port` or `publish`, because it uses the host's ports directly. Its `host_port` is the port that the app listens on, on the host. An app with `network: own` SHALL have a name of at most 12 characters, because the name of its network interface is `st-<app>` and Linux allows 15 characters.
 
 #### Scenario: App network other than own or host
 - **WHEN** line 16 of `images/web/apps/site.yml` is `network: bridge`
 - **THEN** stead prints `images/web/apps/site.yml:16: network: must be own or host, not bridge` and exits 1
 
 #### Scenario: Host network with host_port
-- **WHEN** `images/web/apps/y.yml` sets `network: host` and, on line 3, `host_port: 9000` or `publish`
-- **THEN** stead prints `images/web/apps/y.yml:3: host_port: not allowed with network: host`, or the same for `publish`, and exits 1
+- **WHEN** `images/web/apps/y.yml` sets `network: host` and `host_port: 9000`, and no `port`
+- **THEN** `stead check` exits 0
+
+#### Scenario: Host network with port
+- **WHEN** `images/web/apps/y.yml` sets `network: host` and, on line 2, `port: 80`
+- **THEN** stead prints `images/web/apps/y.yml:2: port: not allowed with network: host` and exits 1
+
+#### Scenario: Host network with publish
+- **WHEN** `images/web/apps/cache.yml` sets `network: host` and, on line 4, `publish`
+- **THEN** stead prints `images/web/apps/cache.yml:4: publish: not allowed with network: host` and exits 1
 
 #### Scenario: Own network with a name of 13 characters
 - **WHEN** `images/web/apps/abcdefghijklm.yml` sets `network: own` on line 3
@@ -90,7 +102,7 @@ An `env` value SHALL NOT hold a line break, because Podman reads the env file li
 - **THEN** stead prints `images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --userns, which is set by stead` and exits 1
 
 ### Requirement: Pod keys
-An app with `containers:` SHALL be a pod. Its top level SHALL hold only `containers`, `host_port`, `port` (the container port `host_port` publishes), `publish`, `network`, `rollback` and `autostart`, because Podman publishes ports and joins networks on the pod. A member key (`image`, `health`, `memory`, `cpus`, `volumes`, `env`, `secrets` or `quadlet`) at the top level SHALL fail. `containers` SHALL hold at least one member.
+An app with `containers:` SHALL be a pod. Its top level SHALL hold only `containers`, `host_port`, `port` (the container port `host_port` publishes), `publish`, `network`, `rollback`, `autostart` and keys named after plugins that take app settings, because Podman publishes ports and joins networks on the pod. A member key (`image`, `health`, `memory`, `cpus`, `volumes`, `env`, `secrets` or `quadlet`) at the top level SHALL fail. `containers` SHALL hold at least one member.
 
 #### Scenario: Pod with every key
 - **WHEN** pod app `forum` sets every pod-level key, `port: 3000` among them, and its members set every member key

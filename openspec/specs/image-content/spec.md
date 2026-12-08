@@ -1,7 +1,7 @@
 # image-content Specification
 
 ## Purpose
-An image carries files that stead generates from its apps, and the `rootfs/` files of its layers, of the image and of each host. This spec states which files those are, what they hold, and which clashes `stead check` reports. A plugin's files and stead's own services are not part of it.
+An image carries files that stead generates from its apps, and the `rootfs/` files of its layers, of the image and of each host. This spec states which files those are, what they hold, and which clashes `stead check` reports. The files and boot check units of the plugins that ship are part of it, as the plugins spec states. stead's own services are not part of it.
 
 ## Requirements
 ### Requirement: Quadlet units per app
@@ -26,7 +26,7 @@ The `env` keys of a container SHALL go to the file `/usr/share/stead/env/<contai
 - **THEN** `/usr/share/stead/env/y.env` holds exactly `V=`, that value and a line break, and `y.container` holds `EnvironmentFile=/usr/share/stead/env/y.env` and no `Environment=` line
 
 ### Requirement: User namespace and ports
-A single-container app SHALL run with `UserNS=auto`, or `UserNS=host` with `host_root: true`. It SHALL publish `host_port` as `PublishPort=127.0.0.1:<host_port>:<port>` and each `publish` value as its own `PublishPort=` line.
+A single-container app SHALL run with `UserNS=auto`, or `UserNS=host` with `host_root: true`. It SHALL publish `host_port` as `PublishPort=127.0.0.1:<host_port>:<port>`, unless it has `network: host`, and each `publish` value as its own `PublishPort=` line.
 
 #### Scenario: App with host_root
 - **WHEN** app `y` sets `host_root: true`
@@ -79,7 +79,7 @@ An app with `network: own` SHALL get `<app>.network` and join that instead. The 
 - **THEN** the image holds `site.network` with `NetworkName=site`, `Options=isolate=strict`, `InterfaceName=st-site` and `NetworkDeleteOnStop=true`, its `[Unit]` holds `Wants=stead-network.service` and `After=stead-network.service`, and `site.container` holds `Network=site.network`
 
 ### Requirement: Host network
-An app with `network: host` SHALL hold `Network=host` and get no network unit.
+An app with `network: host` SHALL hold `Network=host`, get no network unit and publish no port.
 
 #### Scenario: App on the host network
 - **WHEN** app `tunnel` of image `web` sets `network: host`
@@ -104,7 +104,7 @@ For every container unit the image SHALL hold a symlink `/usr/lib/bootc/bound-im
 - **THEN** the file holds one line each for `/var/lib/appdata/site`, `/var/lib/appdata/site/uploads`, `/var/lib/appdata/tunnel`, `/var/lib/appdata/x` and `/var/lib/appdata/y`
 
 ### Requirement: Boot check
-A boot check script SHALL fail when a unit of its apps is not active after 60 s, or when a unit's `NRestarts` changed in those 60 s. The required script SHALL print the failures to stderr and exit 1. The wanted script SHALL run `/usr/libexec/stead/alert warning <title>` with the failures on stdin.
+A boot check script SHALL fail when a unit of its apps or plugins is not active after 60 s, or when a unit's `NRestarts` changed in those 60 s. The required script SHALL print the failures to stderr and exit 1. The wanted script SHALL run `/usr/libexec/stead/alert warning <title>` with the failures on stdin.
 
 #### Scenario: Boot check passes when every unit is active and healthy
 - **WHEN** every unit of pod app `forum` is active with `NRestarts` unchanged and `http://127.0.0.1:8080/health` answers 200
@@ -130,14 +130,14 @@ A boot check script SHALL fail when a `health` URL gives no 2xx answer within 18
 - **THEN** the wanted script runs `/usr/libexec/stead/alert warning` with a title, and `site.service` is on its stdin
 
 ### Requirement: Boot check files
-The image SHALL hold `/usr/lib/greenboot/check/required.d/50-stead-apps.sh` for its autostart apps with rollback, and `/usr/lib/greenboot/check/wanted.d/50-stead-apps.sh` for its autostart apps with `rollback: false`. Each script SHALL exist only when it has an app to check.
+The image SHALL hold `/usr/lib/greenboot/check/required.d/50-stead-apps.sh` for its autostart apps and plugin check units with rollback, and `/usr/lib/greenboot/check/wanted.d/50-stead-apps.sh` for those with `rollback: false`. Each script SHALL exist only when it has an app or a plugin check unit to check.
 
 #### Scenario: No wanted check when every app rolls back
 - **WHEN** image `db` holds only pod app `forum`, with `rollback: true`
 - **THEN** the image holds the required script and the drop-in, and no wanted script
 
 ### Requirement: Boot check order
-When any app has autostart, the image SHALL hold a drop-in that orders `greenboot-healthcheck.service` after the units of every autostart app, in the order of the app list, whatever their `rollback`. The units of an app with `autostart: false` SHALL NOT be in it.
+When any app has autostart or a plugin that ships has check units, the image SHALL hold a drop-in that orders `greenboot-healthcheck.service` after the units of every autostart app, in the order of the app list, and then the check units of each plugin, whatever their `rollback`. The units of an app with `autostart: false` SHALL NOT be in it.
 
 #### Scenario: Boot check waits for the units
 - **WHEN** image `db` holds pod app `forum` with members `app` and `db` and `rollback: false`

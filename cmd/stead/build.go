@@ -153,13 +153,16 @@ func buildImage(r *repo.Repo, name string, l build.Labels, src, dir, only string
 	}
 	tag := "localhost/stead/" + name + ":shared"
 	id, units, err := image(tag, "--pull=newer", func(ctx string) ([]hostfiles.Unit, error) {
-		return build.Shared(ctx, img, levels, l)
+		return build.Shared(ctx, img, levels, l, build.Pin)
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "stead: image %s: %v; its hosts are not built: %s\n", name, err, strings.Join(hosts, " "))
 		return false
 	}
 	printUnits(name, units)
+	for _, p := range img.Plugins {
+		printUnits(name, []hostfiles.Unit{{Name: p.Name, On: p.On, Reason: p.Reason}})
+	}
 	fmt.Println(name+":", tag, id)
 	ok := true
 	for i, h := range hosts {
@@ -173,7 +176,7 @@ func buildImage(r *repo.Repo, name string, l build.Labels, src, dir, only string
 			continue
 		}
 		hid, units, err := image(tags[i], "--pull=never", func(ctx string) ([]hostfiles.Unit, error) {
-			return build.Host(ctx, id, tree, l)
+			return build.Host(ctx, id, img, tree, l)
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "stead: host %s: %v\n", h, err)

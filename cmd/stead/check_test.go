@@ -102,6 +102,7 @@ func TestCheck(t *testing.T) {
 		site  = "images/web/apps/site.yml"
 		forum = "images/db/apps/forum.yml"
 		db1   = "hosts/db1/host.yml"
+		y     = "images/web/apps/y.yml"
 
 		web1Host     = "hosts/web1/host.yml"
 		siteSecret   = "hosts/web1/secrets/site.env.sops"
@@ -161,7 +162,6 @@ func TestCheck(t *testing.T) {
 		{"Other root entries are ignored", []mutation{
 			write("README.md", "A stead repo.\n"),
 			write("tests/smoke.sh", "#!/bin/sh\n"),
-			write("plugins/ntfy/plugin.yml", "anything: [goes, here]\n"),
 		}, nil},
 		{"A file under hosts", []mutation{write("hosts/web.yml", "image: web\n")}, []string{"hosts/web.yml: not a folder"}},
 		{"Image without image.yml", []mutation{remove("images/db/image.yml")}, []string{"images/db/image.yml: missing"}},
@@ -430,7 +430,9 @@ func TestCheck(t *testing.T) {
 		{"App without memory", []mutation{replace("images/web/apps/y.yml", "memory: 64M\n", "")},
 			[]string{"images/web/apps/y.yml:1: memory: required"}},
 		{"Unknown app key", []mutation{replace("images/web/apps/y.yml", "image: registry.example.com/y:1\n", "image: registry.example.com/y:1\ncaddy: {domain: files.example.com}\n")},
-			[]string{"images/web/apps/y.yml:2: caddy: unknown key"}},
+			[]string{"images/web/apps/y.yml:2: caddy: image web does not list plugin caddy"}},
+		{"App key that no plugin defines", []mutation{replace("images/web/apps/y.yml", "image: registry.example.com/y:1\n", "image: registry.example.com/y:1\ncolour: red\n")},
+			[]string{"images/web/apps/y.yml:2: colour: unknown key"}},
 		{"Volume with an unknown source", []mutation{replace(site, "data/uploads:/uploads", "cache:/cache")},
 			[]string{"images/web/apps/site.yml:6: volumes: bad volume cache:/cache, want data[/sub]:path[:ro], config[/file]:path or /host/path:path[:ro]"}},
 		{"Config volume marked read-only", []mutation{replace(site, "config/conf.txt:/etc/site/conf.txt", "config/conf.txt:/etc/site/conf.txt:ro")},
@@ -441,8 +443,9 @@ func TestCheck(t *testing.T) {
 			[]string{"images/web/apps/site.yml:12: health: not a full URL: 127.0.0.1:8080/health"}},
 		{"App network other than own or host", []mutation{replace(site, "network: own", "network: bridge")},
 			[]string{"images/web/apps/site.yml:16: network: must be own or host, not bridge"}},
-		{"Host network with host_port", []mutation{replace("images/web/apps/y.yml", "memory: 64M\n", "memory: 64M\nnetwork: host\n")},
-			[]string{"images/web/apps/y.yml:3: host_port: not allowed with network: host"}},
+		{"Host network with host_port", []mutation{replace("images/web/apps/y.yml", "port: 80\n", ""), replace("images/web/apps/y.yml", "memory: 64M\n", "memory: 64M\nnetwork: host\n")}, nil},
+		{"Host network with port", []mutation{replace("images/web/apps/y.yml", "memory: 64M\n", "memory: 64M\nnetwork: host\n")},
+			[]string{"images/web/apps/y.yml:2: port: not allowed with network: host"}},
 		{"Host network with publish", []mutation{
 			write("images/web/apps/cache.yml", "image: registry.example.com/cache:1\nmemory: 64M\nnetwork: host\npublish: [\"0.0.0.0:53:53/udp\"]\n"),
 		}, []string{"images/web/apps/cache.yml:4: publish: not allowed with network: host"}},
@@ -539,6 +542,71 @@ func TestCheck(t *testing.T) {
 			}},
 		{"name at pod level", []mutation{replace(forum, "host_port: 8080\n", "host_port: 8080\nname: forum\n")},
 			[]string{"images/db/apps/forum.yml:2: name: set on each member, not on the pod"}},
+
+		{"Local plugin with a built-in plugin's name", []mutation{write("plugins/caddy/plugin.yml", "app_settings: false\n")},
+			[]string{"plugins/caddy: a built-in plugin has this name"}},
+		{"Plugin named after an app key", []mutation{write("plugins/network/plugin.yml", "app_settings: false\n")},
+			[]string{"plugins/network: an app key has this name"}},
+		{"Image lists a plugin that does not exist", []mutation{plugin(web, "  nope: {}\n")},
+			[]string{"images/web/image.yml:9: plugins: no plugin named nope"}},
+		{"Unknown key in plugin.yml", []mutation{write("plugins/ntfy/plugin.yml", "app_settings: false\ncolour: blue\n")},
+			[]string{"plugins/ntfy/plugin.yml:2: colour: unknown key"}},
+		{"Plugin folder without plugin.yml", []mutation{write("plugins/bell/templates/etc/bell", "x\n")},
+			[]string{"plugins/bell/plugin.yml: missing"}},
+		{"Unexpected entry in a plugin folder", []mutation{write("plugins/ntfy/notes.txt", "x\n")},
+			[]string{"plugins/ntfy/notes.txt: unexpected entry"}},
+		{"App key of a plugin without app settings", []mutation{replace(y, "port: 80\n", "port: 80\nntfy: {priority: 5}\n")},
+			[]string{"images/web/apps/y.yml:3: ntfy: unknown key"}},
+		{"Plugin key with no value", []mutation{write("plugins/ntfy/plugin.yml", "app_settings: true\n"), replace(y, "memory: 64M\n", "memory: 64M\nntfy:\n")},
+			[]string{"images/web/apps/y.yml:5: ntfy: settings required"}},
+		{"App fronted by Caddy", []mutation{plugin(web, caddyOn), fronted(y)}, nil},
+		{"Unknown app key after a plugin key", []mutation{plugin(web, caddyOn), replace(y, "memory: 64M\n", "memory: 64M\ncaddy: {domain: y.example.com}\ncolour: blue\n")},
+			[]string{"images/web/apps/y.yml:6: colour: unknown key"}},
+		{"Pod fronted by Caddy", []mutation{write("images/db/image.yml", "address: registry.example.com/stead/db\nfedora: 44\nplugins:\n"+caddyOn),
+			replace(forum, "host_port: 8080\n", "host_port: 8080\ncaddy: {domain: forum.example.com}\n")}, nil},
+		{"Plugin key on a pod member", []mutation{write("images/db/image.yml", "address: registry.example.com/stead/db\nfedora: 44\nplugins:\n"+caddyOn),
+			replace(forum, "  - image: registry.example.com/forum:2\n", "  - image: registry.example.com/forum:2\n    caddy: {domain: forum.example.com}\n")},
+			[]string{"images/db/apps/forum.yml:9: caddy: unknown key"}},
+		{"Layer app with a plugin key in an image that does not list it", []mutation{
+			write("layers/base/apps/cache.yml", "image: registry.example.com/cache:1\nport: 80\nhost_port: 9500\nmemory: 64M\ncaddy: {domain: cache.example.com}\n"),
+		}, []string{"layers/base/apps/cache.yml:5: caddy: image web does not list plugin caddy"}},
+		{"rootfs file at a plugin template's path", []mutation{plugin(web, caddyOn), fronted(y), write("layers/base/rootfs/usr/share/stead/caddy/Caddyfile", "x\n")},
+			[]string{"layers/base/rootfs/usr/share/stead/caddy/Caddyfile: stead generates this file for image web"}},
+		{"Plugin secret missing on a host", []mutation{plugin(web, "  caddy: {version: 2.10.2, secrets: [dns]}\n"), fronted(y)}, []string{
+			"hosts/web1-test/host.yml: secrets/dns.env.sops: missing, plugin caddy lists secret dns",
+			"hosts/web1/host.yml: secrets/dns.env.sops: missing, plugin caddy lists secret dns",
+		}},
+		{"Local plugin secret missing on a host", []mutation{write("plugins/ntfy/plugin.yml", "app_settings: false\nsecrets: [alerts]\n")}, []string{
+			"hosts/web1-test/host.yml: secrets/alerts.env.sops: missing, plugin ntfy lists secret alerts",
+			"hosts/web1/host.yml: secrets/alerts.env.sops: missing, plugin ntfy lists secret alerts",
+		}},
+		{"Secret of a plugin that does not ship", []mutation{plugin(web, "  caddy: {version: 2.10.2, secrets: [dns]}\n")}, nil},
+
+		{"Caddy without a version", []mutation{plugin(web, "  caddy: {modules: [github.com/example/mod@v1.0.0]}\n")},
+			[]string{"images/web/image.yml:9: caddy: version: required"}},
+		{"Caddy version with a v", []mutation{plugin(web, "  caddy: {version: v2.10.2}\n")},
+			[]string{"images/web/image.yml:9: caddy: version: want a release such as 2.10.2, got v2.10.2"}},
+		{"Caddy module without a version", []mutation{plugin(web, "  caddy:\n    version: 2.10.2\n    modules: [github.com/example/mod@v1.0.0, github.com/example/other]\n")},
+			[]string{"images/web/image.yml:11: caddy: modules: want path@version, got github.com/example/other"}},
+		{"Caddy module with a version that is not pinned", []mutation{plugin(web, "  caddy:\n    version: 2.10.2\n    modules: [github.com/caddyserver/replace-response@80962887e4c6, github.com/example/mod@v0.1.0, github.com/example/a@latest, github.com/example/b@master]\n")},
+			[]string{
+				"images/web/image.yml:11: caddy: modules: want a pinned version (a vX.Y.Z tag or a commit hash), got github.com/example/a@latest",
+				"images/web/image.yml:11: caddy: modules: want a pinned version (a vX.Y.Z tag or a commit hash), got github.com/example/b@master",
+			}},
+		{"Address set with a bad range", []mutation{plugin(web, "  caddy:\n    version: 2.10.2\n    address_sets:\n      lan: [10.0.0.0/8, 10.0.0.0/33]\n")},
+			[]string{"images/web/image.yml:12: caddy: address_sets: lan: not a CIDR range: 10.0.0.0/33"}},
+		{"Unknown Caddy setting", []mutation{plugin(web, "  caddy:\n    version: 2.10.2\n    colour: blue\n")},
+			[]string{"images/web/image.yml:11: colour: unknown key"}},
+		{"allow_from that names no address set", []mutation{plugin(web, caddyOn), replace(y, "memory: 64M\n", "memory: 64M\ncaddy:\n  domain: y.example.com\n  allow_from: lan\n")},
+			[]string{"images/web/apps/y.yml:7: caddy: allow_from: image web has no address set lan"}},
+		{"Caddy site without a domain", []mutation{plugin(web, caddyOn), replace(y, "memory: 64M\n", "memory: 64M\ncaddy: {lines: [encode gzip]}\n")},
+			[]string{"images/web/apps/y.yml:5: caddy: domain: required"}},
+		{"bare caddy key", []mutation{plugin(web, caddyOn), replace(y, "memory: 64M\n", "memory: 64M\ncaddy:\n")},
+			[]string{"images/web/apps/y.yml:5: caddy: domain: required"}},
+		{"Caddy site without host_port", []mutation{plugin(web, caddyOn), write("images/web/apps/cache.yml", "image: registry.example.com/cache:1\nmemory: 64M\ncaddy: {domain: cache.example.com}\n")},
+			[]string{"images/web/apps/cache.yml:3: host_port: required, because caddy is set"}},
+		{"Unknown key in a Caddy site", []mutation{plugin(web, caddyOn), replace(y, "memory: 64M\n", "memory: 64M\ncaddy:\n  domain: y.example.com\n  colour: blue\n")},
+			[]string{"images/web/apps/y.yml:7: colour: unknown key"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -551,6 +619,23 @@ func TestCheck(t *testing.T) {
 				t.Errorf("exit %d, stdout:\n%s\nwant exit %d, stdout:\n%s", code, strings.Join(got, "\n"), wantCode, strings.Join(tt.want, "\n"))
 			}
 		})
+	}
+}
+
+const caddyOn = "  caddy: {version: 2.10.2}\n"
+
+func plugin(image, line string) mutation {
+	return replace(image, "  ntfy: {topic: example}\n", "  ntfy: {topic: example}\n"+line)
+}
+
+func fronted(app string) mutation {
+	return func(t *testing.T, dir string) {
+		p := filepath.Join(dir, app)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(p, string(b)+"caddy: {domain: "+strings.TrimSuffix(filepath.Base(app), ".yml")+".example.com}\n")(t, "/")
 	}
 }
 

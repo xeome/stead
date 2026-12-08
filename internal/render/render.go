@@ -66,14 +66,14 @@ type Level struct {
 	Fragment string // runs after the level's files; empty when the level has none
 }
 
-// Image returns the levels in build order: the layers in import order, then the
-// image. A later level replaces the paths of an earlier one. The image must have
-// loaded OK. pin returns the digest, such as
-// sha256:…, of a fully qualified image reference with its tag.
+// A later level replaces the paths of an earlier one. The image must have
+// loaded OK. pin returns the digest, such as sha256:…, of a fully qualified
+// image reference with its tag.
 func Image(r *repo.Repo, name string, pin func(ref string) (string, error)) ([]Level, []repo.Failure) {
 	img := r.Images[name]
 	b := build(img, pin)
-	return append(b.layers, Level{"image " + name, b.tree, img.Fragment}), b.fails
+	levels := append(b.plugins, b.layers...)
+	return append(levels, Level{"image " + name, b.tree, img.Fragment}), b.fails
 }
 
 // The host must have loaded OK.
@@ -119,12 +119,13 @@ func Check(r *repo.Repo) []repo.Failure {
 }
 
 type builder struct {
-	dir    string
-	tree   Tree
-	layers []Level
-	gen    map[string]string
-	names  map[string]string
-	fails  []repo.Failure
+	dir     string
+	tree    Tree
+	layers  []Level
+	plugins []Level
+	gen     map[string]string
+	names   map[string]string
+	fails   []repo.Failure
 }
 
 func (b *builder) fail(path, format string, a ...any) {
@@ -224,9 +225,13 @@ func (b *builder) overlay(dst, files Tree, who string) {
 }
 
 type bootCheck struct {
-	Units, URLs []string
-	Wanted      bool
+	Units  []string
+	URLs   []probe
+	Wanted bool
 }
+
+// Want is a bash pattern for the HTTP status that passes.
+type probe struct{ URL, Want string }
 
 // Podman keeps a network that exists as it is, so a changed unit needs the network made again.
 const netFresh = "NetworkDeleteOnStop=true"
@@ -265,7 +270,7 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 				section{"Unit", []string{"Wants=stead-network.service", "After=stead-network.service"}},
 				section{"Network", []string{"NetworkName=" + a.Name, "Options=isolate=strict", "InterfaceName=st-" + a.Name, netFresh}}))
 		}
-		if a.HostPort != 0 {
+		if a.HostPort != 0 && !a.HostNetwork {
 			outside = append(outside, fmt.Sprintf("PublishPort=127.0.0.1:%d:%d", a.HostPort, a.Port))
 		}
 		for _, p := range a.Publish {
@@ -276,7 +281,8 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 		if a.Autostart {
 			install, restart = []string{"WantedBy=multi-user.target"}, "Restart=always"
 		}
-		var services, urls []string
+		var services []string
+		var urls []probe
 		if a.Pod {
 			b.name(a.Name+"-infra", who+"'s infra container")
 			pod := append([]string{"PodName=" + a.Name, "UserNS=auto"}, outside...)
@@ -342,8 +348,12 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 				section{"Install", install}))
 			services = append(services, name+".service")
 			if c.Health != "" {
-				urls = append(urls, c.Health)
+				urls = append(urls, probe{c.Health, "2??"})
 			}
+		}
+		// Caddy answers for the app, so any answer short of a server error means it is up.
+		if img.Caddy != nil && a.Plugins["caddy"] != nil && len(urls) == 0 {
+			urls = append(urls, probe{fmt.Sprintf("http://127.0.0.1:%d/", a.HostPort), "[1-4]??"})
 		}
 		config := b.files(a.Dir)
 		for _, p := range slices.Sorted(maps.Keys(config)) {
@@ -356,6 +366,25 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 				check = &wanted
 			}
 			check.Units, check.URLs = append(check.Units, services...), append(check.URLs, urls...)
+		}
+	}
+
+	for _, u := range img.Plugins {
+		if !u.On {
+			continue
+		}
+		after = append(after, u.Check...)
+		check := &required
+		if !u.Rollback {
+			check = &wanted
+		}
+		check.Units = append(check.Units, u.Check...)
+		level := b.templates(img, u)
+		if u.Dir != "" {
+			b.overlay(level, b.files(filepath.Join(u.Dir, "rootfs")), "image "+img.Name)
+		}
+		if len(level) > 0 || u.Fragment != "" {
+			b.plugins = append(b.plugins, Level{"plugin " + u.Name, level, u.Fragment})
 		}
 	}
 
@@ -396,6 +425,61 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 	}
 	b.overlay(b.tree, b.files(filepath.Join(img.Dir, "rootfs")), "image "+img.Name)
 	return b
+}
+
+func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
+	who := "plugin " + u.Name
+	apps := []map[string]any{}
+	for _, a := range img.Apps {
+		app := map[string]any{"name": a.Name, "host_port": a.HostPort}
+		maps.Copy(app, a.Plugins)
+		apps = append(apps, app)
+	}
+	data := map[string]any{
+		"image":    map[string]any{"name": img.Name, "address": img.Address, "data_root": img.DataRoot},
+		"settings": u.Settings,
+		"apps":     apps,
+	}
+	out := Tree{}
+	err := fs.WalkDir(u.FS, "templates", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p == "templates" && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		src, dst := filepath.Join(u.Dir, p), strings.TrimPrefix(p, "templates/")
+		text, err := fs.ReadFile(u.FS, p)
+		if err != nil {
+			return err
+		}
+		t, err := template.New(dst).Option("missingkey=error").Parse(string(text))
+		var rendered strings.Builder
+		if err == nil {
+			err = t.Execute(&rendered, data)
+		}
+		if err != nil {
+			b.fail(src, "%v", err)
+			return nil
+		}
+		e := Entry{Data: []byte(rendered.String()), Mode: 0o644}
+		if info, err := d.Info(); err == nil && info.Mode()&0o111 != 0 {
+			e.Mode = 0o755
+		}
+		if prev, ok := b.gen[dst]; ok {
+			b.fail(b.dir, "%s: generated for both %s and %s", dst, prev, who)
+			return nil
+		}
+		b.gen[dst], out[dst] = who, e
+		return nil
+	})
+	if err != nil {
+		b.fail(filepath.Join(u.Dir, "templates"), "%v", err)
+	}
+	return out
 }
 
 type section struct {
