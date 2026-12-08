@@ -1,7 +1,9 @@
 package render
 
 import (
+	"bytes"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -429,7 +431,7 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 
 func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
 	who := "plugin " + u.Name
-	apps := []map[string]any{}
+	apps := []any{}
 	for _, a := range img.Apps {
 		app := map[string]any{"name": a.Name, "host_port": a.HostPort}
 		maps.Copy(app, a.Plugins)
@@ -456,13 +458,13 @@ func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
 		if err != nil {
 			return err
 		}
-		t, err := template.New(dst).Option("missingkey=error").Parse(string(text))
+		t, err := template.New(dst).Option("missingkey=error").Funcs(template.FuncMap{"json": toJSON}).Parse(string(text))
 		var rendered strings.Builder
 		if err == nil {
 			err = t.Execute(&rendered, data)
 		}
 		if err != nil {
-			b.fail(src, "%v", err)
+			b.fail(src, "image %s: %v", img.Name, err)
 			return nil
 		}
 		e := Entry{Data: []byte(rendered.String()), Mode: 0o644}
@@ -480,6 +482,60 @@ func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
 		b.fail(filepath.Join(u.Dir, "templates"), "%v", err)
 	}
 	return out
+}
+
+// YAML decodes a map with a number, boolean or null key
+// as map[any]any, which encoding/json rejects, so such keys become strings.
+func toJSON(v any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	v, err := stringKeys(v)
+	if err != nil {
+		return "", err
+	}
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
+func stringKeys(v any) (any, error) {
+	var err error
+	switch v := v.(type) {
+	case map[any]any:
+		m := make(map[string]any, len(v))
+		for k, x := range v {
+			s := "null"
+			if k != nil {
+				s = fmt.Sprint(k)
+			}
+			if _, ok := m[s]; ok {
+				return nil, fmt.Errorf("json: two keys in one map both read as %q", s)
+			}
+			if m[s], err = stringKeys(x); err != nil {
+				return nil, err
+			}
+		}
+		return m, nil
+	case map[string]any:
+		m := make(map[string]any, len(v))
+		for k, x := range v {
+			if m[k], err = stringKeys(x); err != nil {
+				return nil, err
+			}
+		}
+		return m, nil
+	case []any:
+		s := make([]any, len(v))
+		for i, x := range v {
+			if s[i], err = stringKeys(x); err != nil {
+				return nil, err
+			}
+		}
+		return s, nil
+	}
+	return v, nil
 }
 
 type section struct {

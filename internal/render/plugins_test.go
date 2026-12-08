@@ -112,6 +112,60 @@ func TestTemplates(t *testing.T) {
 			t.Errorf("failures %v, want one at plugins/ntfy/templates/etc/x", fails)
 		}
 	})
+	t.Run("Template writes nested settings as JSON", func(t *testing.T) {
+		got := jsonTemplate(t, "{topic: example, monitors: [{url: http://y/health, every: 30}]}")
+		if want := `{"monitors":[{"every":30,"url":"http://y/health"}],"topic":"example"}`; got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	})
+	t.Run("Template JSON keeps &, < and > as written", func(t *testing.T) {
+		got := jsonTemplate(t, "{topic: 'http://a/?x=1&y=<2>'}")
+		if want := `{"topic":"http://a/?x=1&y=<2>"}`; got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	})
+	t.Run("Template JSON with a number key", func(t *testing.T) {
+		got := jsonTemplate(t, "{topic: example, codes: {200: up}}")
+		if want := `{"codes":{"200":"up"},"topic":"example"}`; got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	})
+	t.Run("Template JSON with true and null keys", func(t *testing.T) {
+		got := jsonTemplate(t, "{topic: example, flags: [{true: 2, ~: 1}]}")
+		if want := `{"flags":[{"null":1,"true":2}],"topic":"example"}`; got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	})
+	t.Run("Template JSON of all apps with a number key", func(t *testing.T) {
+		tree := image(t, "web", write("plugins/ntfy/plugin.yml", "app_settings: true\n"), appended(y, "ntfy: {codes: {200: up}}\n"),
+			write("plugins/ntfy/templates/etc/ntfy/apps.json", "{{json .apps}}\n"))
+		var apps []map[string]any
+		if err := json.Unmarshal([]byte(text(t, tree, "etc/ntfy/apps.json")), &apps); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(apps, func(a map[string]any) bool { return a["name"] == "y" })
+		if i < 0 {
+			t.Fatalf("no app y in %v", apps)
+		}
+		if got, _ := json.Marshal(apps[i]["ntfy"]); string(got) != `{"codes":{"200":"up"}}` {
+			t.Errorf("app y's ntfy is %s, want {\"codes\":{\"200\":\"up\"}}", got)
+		}
+	})
+	t.Run("Template JSON with two keys that read the same", func(t *testing.T) {
+		r := load(t, replace("images/web/image.yml", "  ntfy: {topic: example}\n", "  ntfy: {k: {1: a, 1.0: b}}\n"),
+			write("plugins/ntfy/templates/etc/ntfy/settings.json", "{{json .settings}}\n"))
+		_, fails := render.Image(r, "web", pin)
+		if want := `json: two keys in one map both read as "1"`; len(fails) != 1 || !strings.Contains(fails[0].Msg, want) {
+			t.Errorf("failures %v, want one that says %s", fails, want)
+		}
+	})
+	t.Run("Template failure names its image", func(t *testing.T) {
+		r := load(t, write("plugins/ntfy/templates/etc/x", "{{.settings.nope}}\n"))
+		_, fails := render.Image(r, "web", pin)
+		if len(fails) != 1 || !strings.HasPrefix(fails[0].Msg, "image web: ") {
+			t.Errorf("failures %v, want one whose message starts with \"image web: \"", fails)
+		}
+	})
 	t.Run("Plugin with app settings does not ship when no app sets its key", func(t *testing.T) {
 		if tree := image(t, "web", listed(caddyOn)); tree[caddyfile].Data != nil || tree[caddyConf].Data != nil {
 			t.Errorf("no app sets caddy, and the image holds Caddy's files")
@@ -120,6 +174,12 @@ func TestTemplates(t *testing.T) {
 	t.Run("Plugin with app settings ships when an app sets its key", func(t *testing.T) {
 		text(t, image(t, "web", listed(caddyOn), appended(y, "caddy: {domain: y.example.com}\n")), caddyfile)
 	})
+}
+
+func jsonTemplate(t *testing.T, settings string) string {
+	tree := image(t, "web", replace("images/web/image.yml", "  ntfy: {topic: example}\n", "  ntfy: "+settings+"\n"),
+		write("plugins/ntfy/templates/etc/ntfy/settings.json", "{{json .settings}}\n"))
+	return strings.TrimSuffix(text(t, tree, "etc/ntfy/settings.json"), "\n")
 }
 
 func TestCaddy(t *testing.T) {
