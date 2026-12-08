@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -456,7 +457,8 @@ func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
 		src, dst := filepath.Join(u.Dir, p), strings.TrimPrefix(p, "templates/")
 		text, err := fs.ReadFile(u.FS, p)
 		if err != nil {
-			return err
+			b.fail(src, "image %s: %v", img.Name, err)
+			return nil
 		}
 		t, err := template.New(dst).Option("missingkey=error").Funcs(template.FuncMap{"json": toJSON}).Parse(string(text))
 		var rendered strings.Builder
@@ -479,7 +481,7 @@ func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
 		return nil
 	})
 	if err != nil {
-		b.fail(filepath.Join(u.Dir, "templates"), "%v", err)
+		b.fail(filepath.Join(u.Dir, "templates"), "image %s: %v", img.Name, err)
 	}
 	return out
 }
@@ -490,7 +492,7 @@ func toJSON(v any) (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	v, err := stringKeys(v)
+	v, err := stringKeys(v, "")
 	if err != nil {
 		return "", err
 	}
@@ -500,42 +502,57 @@ func toJSON(v any) (string, error) {
 	return strings.TrimSuffix(buf.String(), "\n"), nil
 }
 
-func stringKeys(v any) (any, error) {
+// at is the path to v, "" only for the top value; an empty key is written as "".
+func stringKeys(v any, at string) (any, error) {
+	rv := reflect.ValueOf(v)
+	if k := rv.Kind(); k != reflect.Map && k != reflect.Slice || rv.IsNil() {
+		return v, nil
+	}
 	var err error
-	switch v := v.(type) {
-	case map[any]any:
-		m := make(map[string]any, len(v))
-		for k, x := range v {
-			s := "null"
-			if k != nil {
-				s = fmt.Sprint(k)
-			}
-			if _, ok := m[s]; ok {
-				return nil, fmt.Errorf("json: two keys in one map both read as %q", s)
-			}
-			if m[s], err = stringKeys(x); err != nil {
-				return nil, err
-			}
-		}
-		return m, nil
-	case map[string]any:
-		m := make(map[string]any, len(v))
-		for k, x := range v {
-			if m[k], err = stringKeys(x); err != nil {
-				return nil, err
-			}
-		}
-		return m, nil
-	case []any:
-		s := make([]any, len(v))
-		for i, x := range v {
-			if s[i], err = stringKeys(x); err != nil {
+	if rv.Kind() == reflect.Slice {
+		s := make([]any, rv.Len())
+		for i := range s {
+			if s[i], err = stringKeys(rv.Index(i).Interface(), at+"["+strconv.Itoa(i)+"]"); err != nil {
 				return nil, err
 			}
 		}
 		return s, nil
 	}
-	return v, nil
+	type entry struct {
+		key string
+		val reflect.Value
+	}
+	entries := make([]entry, 0, rv.Len())
+	for it := rv.MapRange(); it.Next(); {
+		s := "null"
+		if k := it.Key().Interface(); k != nil {
+			s = fmt.Sprint(k)
+		}
+		entries = append(entries, entry{s, it.Value()})
+	}
+	// Sorted, so the same collision is reported on every run.
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.key, b.key) })
+	m := make(map[string]any, len(entries))
+	for _, e := range entries {
+		if _, ok := m[e.key]; ok {
+			where := at
+			if where == "" {
+				where = "the top map"
+			}
+			return nil, fmt.Errorf("json: two keys in %s both read as %q", where, e.key)
+		}
+		name := e.key
+		if name == "" {
+			name = `""`
+		}
+		if at != "" {
+			name = at + "." + name
+		}
+		if m[e.key], err = stringKeys(e.val.Interface(), name); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
 }
 
 type section struct {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/xeome/stead/internal/render"
+	"github.com/xeome/stead/internal/repo"
 )
 
 const (
@@ -152,11 +153,56 @@ func TestTemplates(t *testing.T) {
 		}
 	})
 	t.Run("Template JSON with two keys that read the same", func(t *testing.T) {
-		r := load(t, replace("images/web/image.yml", "  ntfy: {topic: example}\n", "  ntfy: {k: {1: a, 1.0: b}}\n"),
+		r := load(t, replace("images/web/image.yml", "  ntfy: {topic: example}\n", "  ntfy: {monitors: [{codes: {1: a, 1.0: b}}]}\n"),
 			write("plugins/ntfy/templates/etc/ntfy/settings.json", "{{json .settings}}\n"))
 		_, fails := render.Image(r, "web", pin)
-		if want := `json: two keys in one map both read as "1"`; len(fails) != 1 || !strings.Contains(fails[0].Msg, want) {
+		if want := `json: two keys in monitors[0].codes both read as "1"`; len(fails) != 1 || !strings.Contains(fails[0].Msg, want) ||
+			!strings.HasSuffix(fails[0].Path, "plugins/ntfy/templates/etc/ntfy/settings.json") {
+			t.Errorf("failures %v, want one at plugins/ntfy/templates/etc/ntfy/settings.json that says %s", fails, want)
+		}
+	})
+	t.Run("Template JSON names the first collision", func(t *testing.T) {
+		r := load(t, replace("images/web/image.yml", "  ntfy: {topic: example}\n", "  ntfy: {k: {1: a, 1.0: b, 2: c, 2.0: d}}\n"),
+			write("plugins/ntfy/templates/etc/ntfy/settings.json", "{{json .settings}}\n"))
+		for range 20 {
+			_, fails := render.Image(r, "web", pin)
+			if want := `json: two keys in k both read as "1"`; len(fails) != 1 || !strings.Contains(fails[0].Msg, want) {
+				t.Fatalf("failures %v, want one that says %s", fails, want)
+			}
+		}
+	})
+	t.Run("Template JSON names an empty key in the path", func(t *testing.T) {
+		r := load(t, replace("images/web/image.yml", "  ntfy: {topic: example}\n", "  ntfy: {'': {1: x, 1.0: y}}\n"),
+			write("plugins/ntfy/templates/etc/ntfy/settings.json", "{{json .settings}}\n"))
+		_, fails := render.Image(r, "web", pin)
+		if want := `json: two keys in "" both read as "1"`; len(fails) != 1 || !strings.Contains(fails[0].Msg, want) {
 			t.Errorf("failures %v, want one that says %s", fails, want)
+		}
+	})
+	t.Run("Template JSON of a typed container", func(t *testing.T) {
+		r := load(t, write("plugins/ntfy/templates/etc/ntfy/settings.json", "{{json .settings}}\n"))
+		r.Images["web"].Plugins[slices.IndexFunc(r.Images["web"].Plugins, func(u *repo.PluginUse) bool { return u.Name == "ntfy" })].Settings =
+			[]map[string]any{{"codes": map[any]any{200: "up"}}}
+		levels, fails := render.Image(r, "web", pin)
+		if len(fails) > 0 {
+			t.Fatalf("render: %v", fails)
+		}
+		if got, want := text(t, merged(levels), "etc/ntfy/settings.json"), `[{"codes":{"200":"up"}}]`+"\n"; got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	})
+	t.Run("Unreadable template names its image", func(t *testing.T) {
+		r := load(t, write("plugins/ntfy/templates/etc/x", "x\n"))
+		root := filepath.Dir(filepath.Dir(r.Images["web"].Dir))
+		if err := os.Chmod(filepath.Join(root, "plugins/ntfy/templates/etc/x"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.ReadFile(filepath.Join(root, "plugins/ntfy/templates/etc/x")); err == nil {
+			t.Skip("the file stays readable, as it does for root")
+		}
+		_, fails := render.Image(r, "web", pin)
+		if len(fails) != 1 || !strings.HasPrefix(fails[0].Msg, "image web: ") || fails[0].Path != filepath.Join(root, "plugins/ntfy/templates/etc/x") {
+			t.Errorf("failures %v, want one at the template whose message starts with \"image web: \"", fails)
 		}
 	})
 	t.Run("Template failure names its image", func(t *testing.T) {

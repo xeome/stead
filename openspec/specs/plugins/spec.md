@@ -96,7 +96,7 @@ The `rootfs/` files, rendered templates and fragment of each plugin that ships S
 - **THEN** `y.container` runs the image's app `y`, and the image holds `bell.container`
 
 ### Requirement: Plugin templates
-Each file under a plugin's `templates/` SHALL be a Go text/template, rendered to the same path in the image. A rendered template's path is generated, so a `rootfs/` file at that path under `/usr` SHALL fail. Beside Go's built-in template functions, a template SHALL have one more function, `json`, which writes its argument as one line of JSON. A map key that is a number, a boolean or null becomes its string.
+Each file under a plugin's `templates/` SHALL be a Go text/template, rendered to the same path in the image. A rendered template's path is generated, so a `rootfs/` file at that path under `/usr` SHALL fail. Beside Go's built-in functions, a template SHALL have `json`, which writes its argument as one line of JSON. A map key that is a number, a boolean or null becomes its string. Two keys of one map that read as the same string SHALL fail `stead check`, naming the map's path.
 
 #### Scenario: rootfs file at a plugin template's path
 - **WHEN** Caddy ships in image `web`, and layer `base` holds `rootfs/usr/share/stead/caddy/Caddyfile`
@@ -109,6 +109,10 @@ Each file under a plugin's `templates/` SHALL be a Go text/template, rendered to
 #### Scenario: Template JSON with a number key
 - **WHEN** image `web` lists `ntfy: {topic: example, codes: {200: up}}`, and `plugins/ntfy/templates/etc/ntfy/settings.json` holds `{{json .settings}}`
 - **THEN** `/etc/ntfy/settings.json` holds `{"codes":{"200":"up"},"topic":"example"}`
+
+#### Scenario: Template JSON with two keys that read the same
+- **WHEN** image `web` lists `ntfy: {monitors: [{codes: {1: a, 1.0: b}}]}`, and `plugins/ntfy/templates/etc/ntfy/settings.json` holds `{{json .settings}}`
+- **THEN** `stead check` reports a failure at `plugins/ntfy/templates/etc/ntfy/settings.json` that says `json: two keys in monitors[0].codes both read as "1"`, and exits 1
 
 ### Requirement: Template data
 A template SHALL see `.image` (`name`, `address` and `data_root`), `.settings` (the plugin's settings in `image.yml`) and `.apps`, a list of every app of the image with `name`, `host_port` and the app's settings for each plugin key it sets. A template that reads a key that does not exist SHALL fail `stead check` at the template.
