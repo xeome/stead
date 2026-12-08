@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"embed"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -32,8 +34,16 @@ func Registry(address string) string {
 	return registry
 }
 
-func Write(dir string, s Settings) (units, disable []Unit, err error) {
-	out := map[string][]byte{"usr/lib/stead/registry": []byte(s.Registry + "\n")}
+func Paths(s Settings) []string {
+	out, _, err := contents(s)
+	if err != nil {
+		panic(err) // the files are embedded
+	}
+	return slices.Sorted(maps.Keys(out))
+}
+
+func contents(s Settings) (out map[string][]byte, timer Unit, err error) {
+	out = map[string][]byte{"usr/lib/stead/registry": []byte(s.Registry + "\n")}
 	err = fs.WalkDir(files, "files", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -41,15 +51,20 @@ func Write(dir string, s Settings) (units, disable []Unit, err error) {
 		out[strings.TrimPrefix(p, "files/")], err = files.ReadFile(p)
 		return err
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	timer := Unit{"stead-update.timer", false, "no update time in image.yml"}
+	timer = Unit{"stead-update.timer", false, "no update time in image.yml"}
 	if s.Update != "" {
 		timer.On, timer.Reason = true, "update time "+s.Update
 		out[unitDir+timer.Name] = []byte("[Unit]\nDescription=Update the image on schedule\n\n" +
 			"[Timer]\nOnCalendar=" + s.Update + "\nPersistent=true\n\n" +
 			"[Install]\nWantedBy=timers.target\n")
+	}
+	return out, timer, err
+}
+
+func Write(dir string, s Settings) (units, disable []Unit, err error) {
+	out, timer, err := contents(s)
+	if err != nil {
+		return nil, nil, err
 	}
 	for rel, data := range out {
 		if err := put(dir, rel, data); err != nil {

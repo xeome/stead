@@ -186,11 +186,19 @@ A host SHALL add to its image `/etc/hostname` with its `hostname`, each `secrets
 - **THEN** the image holds `/usr/share/stead/apps/secrets/site.env.sops`, the host adds `/usr/share/stead/secrets/site.env.sops`, and nothing fails
 
 ### Requirement: Generated files are not replaced
-A `rootfs/` file of a layer, an image or a host SHALL NOT sit at a path under `/usr` that stead generates for that image or host. `stead check` SHALL report it at the file. A generated path under `/etc` MAY be replaced.
+A `rootfs/` file of a layer, an image or a host SHALL NOT sit at a path under `/usr` that stead generates for that image or host, or at the path of one of stead's host files in that image, such as `/usr/libexec/stead/update` or `/usr/lib/stead/registry`. `/usr/lib/systemd/system/stead-update.timer` is such a path in every image, also when `image.yml` sets no `update`. `stead check` SHALL report it at the file. A generated path under `/etc` MAY be replaced.
 
 #### Scenario: rootfs file at a generated path
 - **WHEN** layer `base`, which image `web` imports, holds `rootfs/usr/lib/tmpfiles.d/stead-apps.conf`
 - **THEN** stead prints `layers/base/rootfs/usr/lib/tmpfiles.d/stead-apps.conf: stead generates this file for image web` and exits 1
+
+#### Scenario: rootfs file at the path of a host file
+- **WHEN** layer `base`, which image `web` imports, holds `rootfs/usr/libexec/stead/update`, and host `db1` holds `rootfs/usr/lib/stead/registry`
+- **THEN** stead prints `hosts/db1/rootfs/usr/lib/stead/registry: stead generates this file for host db1` and `layers/base/rootfs/usr/libexec/stead/update: stead generates this file for image web`, and exits 1
+
+#### Scenario: rootfs timer in an image without an update time
+- **WHEN** `images/db/image.yml` sets no `update`, and image `db` holds `rootfs/usr/lib/systemd/system/stead-update.timer`
+- **THEN** stead prints `images/db/rootfs/usr/lib/systemd/system/stead-update.timer: stead generates this file for image db` and exits 1
 
 ### Requirement: NetworkManager keyfiles
 A `rootfs/` file under `etc/NetworkManager/system-connections/` SHALL get mode 600, because NetworkManager ignores a keyfile that others can read.

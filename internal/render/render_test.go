@@ -79,10 +79,10 @@ func image(t *testing.T, name string, muts ...mutation) render.Tree {
 	return merged(levels)
 }
 
-func merged(levels []render.Tree) render.Tree {
+func merged(levels []render.Level) render.Tree {
 	tree := render.Tree{}
 	for _, l := range levels {
-		maps.Copy(tree, l)
+		maps.Copy(tree, l.Tree)
 	}
 	return tree
 }
@@ -518,12 +518,14 @@ func TestEnvFile(t *testing.T) {
 
 func TestLevels(t *testing.T) {
 	t.Run("One tree per layer, then the image", func(t *testing.T) {
-		levels, fails := render.Image(load(t,
+		r := load(t,
 			write("layers/base/apps/cache.yml", "image: registry.example.com/cache:1\nmemory: 64M\n"),
 			write("layers/extra/rootfs/etc/extra.conf", "x\n"),
 			replace("images/web/image.yml", "  - base\n", "  - base\n  - extra\n"),
 			write("images/web/rootfs/etc/issue", "Web.\n"),
-		), "web", pin)
+			write("images/web/Containerfile", "RUN useradd -r app\n"),
+		)
+		levels, fails := render.Image(r, "web", pin)
 		if len(fails) > 0 {
 			t.Fatalf("render: %v", fails)
 		}
@@ -531,11 +533,21 @@ func TestLevels(t *testing.T) {
 			t.Fatalf("%d levels, want 3: base, extra and the image", len(levels))
 		}
 		for i, want := range [][]string{{"etc/motd"}, {"etc/extra.conf"}} {
-			if got := slices.Sorted(maps.Keys(levels[i])); !slices.Equal(got, want) {
+			if got := slices.Sorted(maps.Keys(levels[i].Tree)); !slices.Equal(got, want) {
 				t.Errorf("level %d holds %q, want only the layer's rootfs files %q", i, got, want)
 			}
 		}
-		img := levels[2]
+		web := r.Images["web"]
+		for i, want := range []render.Level{
+			{Name: "layer base", Fragment: filepath.Join(web.Layers[0].Dir, "Containerfile")},
+			{Name: "layer extra"},
+			{Name: "image web", Fragment: filepath.Join(web.Dir, "Containerfile")},
+		} {
+			if got := levels[i]; got.Name != want.Name || got.Fragment != want.Fragment {
+				t.Errorf("level %d is %q with the fragment %q, want %q with %q", i, got.Name, got.Fragment, want.Name, want.Fragment)
+			}
+		}
+		img := levels[2].Tree
 		for _, p := range []string{"etc/issue", units + "cache.container", units + "site.container"} {
 			if _, ok := img[p]; !ok {
 				t.Errorf("the image level has no %s", p)

@@ -1,0 +1,177 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+
+	"github.com/xeome/stead/internal/build"
+	"github.com/xeome/stead/internal/hostfiles"
+	"github.com/xeome/stead/internal/render"
+	"github.com/xeome/stead/internal/repo"
+)
+
+func buildImages(names []string) int {
+	const dir = "."
+	src, revision, err := source(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "stead:", err)
+		return 1
+	}
+	if src != dir {
+		defer os.RemoveAll(src)
+	}
+	r, ok := load(src, dir)
+	if !ok {
+		return 1
+	}
+	if len(names) == 0 {
+		names = slices.Sorted(maps.Keys(r.Images))
+	}
+	for _, n := range names {
+		if r.Images[n] == nil {
+			fmt.Fprintln(os.Stderr, "stead: no image named", n)
+			return 1
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if _, err := exec.LookPath("skopeo"); err != nil {
+		fmt.Fprintln(os.Stderr, "stead: skopeo is not on PATH, and stead build pins the app images with it")
+		return 1
+	}
+	l := build.Labels{Revision: revision}
+	var settings []debug.BuildSetting
+	if info, ok := debug.ReadBuildInfo(); ok {
+		settings = info.Settings
+	}
+	l.CLIRevision, l.CLIModified = cliRevision(commit, settings)
+	code := 0
+	for _, n := range names {
+		if !buildImage(r, n, l, src, dir) {
+			code = 1
+		}
+	}
+	return code
+}
+
+func source(dir string) (src, revision string, err error) {
+	git := func(args ...string) *exec.Cmd { return exec.Command("git", append([]string{"-C", dir}, args...)...) }
+	if status, err := git("status", "--porcelain", "--", ".").Output(); err != nil || len(status) > 0 {
+		fmt.Fprintln(os.Stderr, "stead: not a clean git tree: building the working tree, so the images carry no revision and stead push refuses them")
+		return dir, "", nil
+	}
+	head, err := git("rev-parse", "HEAD").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	if src, err = os.MkdirTemp("", "stead-source"); err != nil {
+		return "", "", err
+	}
+	archive, untar := git("archive", "HEAD"), exec.Command("tar", "-x", "-C", src)
+	untar.Stdin, _ = archive.StdoutPipe()
+	archive.Stderr, untar.Stderr = os.Stderr, os.Stderr
+	if err := untar.Start(); err == nil {
+		err = archive.Run()
+		if werr := untar.Wait(); err == nil {
+			err = werr
+		}
+	}
+	if err != nil {
+		os.RemoveAll(src)
+		return "", "", fmt.Errorf("git archive HEAD: %w", err)
+	}
+	return src, strings.TrimSpace(string(head)), nil
+}
+
+func podman(args ...string) error {
+	cmd := exec.Command("podman", args...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr // stdout is for stead's report
+	return cmd.Run()
+}
+
+func image(tag, pull string, write func(ctx string) ([]hostfiles.Unit, error)) (id string, units []hostfiles.Unit, err error) {
+	work, err := os.MkdirTemp("", "stead-build")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(work)
+	ctx, iid := filepath.Join(work, "context"), filepath.Join(work, "iid")
+	if err := os.Mkdir(ctx, 0o755); err != nil {
+		return "", nil, err
+	}
+	if units, err = write(ctx); err != nil {
+		return "", nil, err
+	}
+	if err := podman("build", pull, "--tag="+tag, "--iidfile="+iid, ctx); err != nil {
+		return "", nil, fmt.Errorf("podman build: %w", err)
+	}
+	b, err := os.ReadFile(iid)
+	return strings.TrimSpace(string(b)), units, err
+}
+
+func printUnits(who string, units []hostfiles.Unit) {
+	for _, u := range units {
+		state := "off"
+		if u.On {
+			state = "on"
+		}
+		fmt.Printf("%s: %s %s: %s\n", who, u.Name, state, u.Reason)
+	}
+}
+
+func buildImage(r *repo.Repo, name string, l build.Labels, src, dir string) bool {
+	img := r.Images[name]
+	var hosts, tags []string
+	for _, h := range slices.Sorted(maps.Keys(r.Hosts)) {
+		if r.Hosts[h].Image == name {
+			hosts, tags = append(hosts, h), append(tags, img.Address+":"+h)
+		}
+	}
+	// Before anything can fail, so that a host that gets no new image keeps no image of an earlier build.
+	if len(tags) > 0 {
+		if err := podman(append([]string{"rmi", "--ignore"}, tags...)...); err != nil {
+			fmt.Fprintf(os.Stderr, "stead: image %s: podman rmi: %v\n", name, err)
+			return false
+		}
+	}
+	levels, fails := render.Image(r, name, build.Pin)
+	if !report(fails, src, dir) {
+		return false
+	}
+	tag := "localhost/stead/" + name + ":shared"
+	id, units, err := image(tag, "--pull=newer", func(ctx string) ([]hostfiles.Unit, error) {
+		return build.Shared(ctx, img, levels, l)
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "stead: image %s: %v; its hosts are not built: %s\n", name, err, strings.Join(hosts, " "))
+		return false
+	}
+	printUnits(name, units)
+	fmt.Println(name+":", tag, id)
+	ok := true
+	for i, h := range hosts {
+		tree, fails := render.Host(r, h)
+		if !report(fails, src, dir) {
+			fmt.Fprintf(os.Stderr, "stead: host %s: its files fail the check\n", h)
+			ok = false
+			continue
+		}
+		hid, units, err := image(tags[i], "--pull=never", func(ctx string) ([]hostfiles.Unit, error) {
+			return build.Host(ctx, id, tree, l)
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "stead: host %s: %v\n", h, err)
+			ok = false
+			continue
+		}
+		printUnits(h, units)
+		fmt.Println(h+":", tags[i], hid)
+	}
+	return ok
+}

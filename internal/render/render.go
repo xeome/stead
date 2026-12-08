@@ -14,6 +14,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/xeome/stead/internal/hostfiles"
 	"github.com/xeome/stead/internal/repo"
 )
 
@@ -59,12 +60,20 @@ func Write(t Tree, dir string) error {
 	return nil
 }
 
-// A later level replaces the paths of an
-// earlier one. The image must have loaded OK. pin returns the digest, such as
+type Level struct {
+	Name     string
+	Tree     Tree
+	Fragment string // runs after the level's files; empty when the level has none
+}
+
+// Image returns the levels in build order: the layers in import order, then the
+// image. A later level replaces the paths of an earlier one. The image must have
+// loaded OK. pin returns the digest, such as
 // sha256:…, of a fully qualified image reference with its tag.
-func Image(r *repo.Repo, name string, pin func(ref string) (string, error)) ([]Tree, []repo.Failure) {
-	b := build(r.Images[name], pin)
-	return append(b.layers, b.tree), b.fails
+func Image(r *repo.Repo, name string, pin func(ref string) (string, error)) ([]Level, []repo.Failure) {
+	img := r.Images[name]
+	b := build(img, pin)
+	return append(b.layers, Level{"image " + name, b.tree, img.Fragment}), b.fails
 }
 
 // The host must have loaded OK.
@@ -119,7 +128,7 @@ func Check(r *repo.Repo) []repo.Failure {
 type builder struct {
 	dir    string
 	tree   Tree
-	layers []Tree
+	layers []Level
 	gen    map[string]string
 	names  map[string]string
 	fails  []repo.Failure
@@ -231,6 +240,12 @@ const netFresh = "NetworkDeleteOnStop=true"
 
 func build(img *repo.Image, pin func(string) (string, error)) *builder {
 	b := &builder{dir: img.Dir, tree: Tree{}, gen: map[string]string{}, names: map[string]string{}}
+	// They go into the image beside the tree, so a rootfs/ file must not take their place.
+	// With an update time, so that the timer's path is taken in every image: a
+	// rootfs/ timer there would run beside a report that says the timer is off.
+	for _, p := range hostfiles.Paths(hostfiles.Settings{Update: "daily"}) {
+		b.gen[p] = "the host files"
+	}
 	shared := []string{"NetworkName=stead", "InterfaceName=stead0", netFresh}
 	if img.Network != "" {
 		shared = append(shared, "Subnet="+img.Network)
@@ -384,7 +399,7 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 		}
 		level := Tree{}
 		b.overlay(level, files, "image "+img.Name)
-		b.layers = append(b.layers, level)
+		b.layers = append(b.layers, Level{"layer " + l.Name, level, l.Fragment})
 	}
 	b.overlay(b.tree, b.files(filepath.Join(img.Dir, "rootfs")), "image "+img.Name)
 	return b

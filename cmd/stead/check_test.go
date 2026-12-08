@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 	devBin, relBin = filepath.Join(dir, "stead-dev"), filepath.Join(dir, "stead-rel")
 	for _, args := range [][]string{
 		{"build", "-o", devBin, "."},
-		{"build", "-ldflags", "-X main.version=9.9.9", "-o", relBin, "."},
+		{"build", "-ldflags", "-X main.version=9.9.9 -X main.commit=abc123", "-o", relBin, "."},
 	} {
 		if out, err := exec.Command("go", args...).CombinedOutput(); err != nil {
 			panic(string(out))
@@ -241,6 +241,16 @@ func TestCheck(t *testing.T) {
 			"hosts/web1/rootfs/usr/share/containers/systemd/site.container: stead generates this file for host web1",
 			"hosts/web1/rootfs/usr/share/stead/secrets/site.env.sops: stead generates this file for host web1",
 		}},
+		{"rootfs file at the path of a host file", []mutation{
+			write("layers/base/rootfs/usr/libexec/stead/update", "#!/bin/sh\n"),
+			write("hosts/db1/rootfs/usr/lib/stead/registry", "other.example.com\n"),
+		}, []string{
+			"hosts/db1/rootfs/usr/lib/stead/registry: stead generates this file for host db1",
+			"layers/base/rootfs/usr/libexec/stead/update: stead generates this file for image web",
+		}},
+		{"rootfs timer in an image without an update time", []mutation{
+			write("images/db/rootfs/usr/lib/systemd/system/stead-update.timer", "[Timer]\nOnCalendar=daily\n"),
+		}, []string{"images/db/rootfs/usr/lib/systemd/system/stead-update.timer: stead generates this file for image db"}},
 		{"Pod member with the name of another app", []mutation{
 			write("images/db/apps/forum-db.yml", "image: registry.example.com/postgres:16\nmemory: 64M\n"),
 		}, []string{"images/db: pod forum's member db and app forum-db both take the name forum-db"}},

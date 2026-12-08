@@ -49,11 +49,15 @@ type Repo struct {
 	Hosts  map[string]*Host
 }
 
-type Layer struct{ Name, Dir string }
+type Layer struct{ Name, Dir, Fragment string }
 
 // OK is false when the image, one of its apps or a layer it imports failed a check.
 type Image struct {
 	Name, Dir string
+	Address   string
+	Fedora    int
+	Update    string // a systemd OnCalendar value, or empty
+	Fragment  string
 	DataRoot  string
 	Network   string
 	Layers    []Layer // in import order
@@ -160,6 +164,13 @@ func (c *checker) folders(rel string) map[string]bool {
 	return out
 }
 
+func (c *checker) fragment(rel string) string {
+	if exists, isDir := c.kind(rel + "/Containerfile"); !exists || isDir {
+		return ""
+	}
+	return filepath.Join(c.root, rel, "Containerfile")
+}
+
 func (c *checker) required(rel string) bool {
 	exists, isDir := c.kind(rel)
 	if !exists {
@@ -204,7 +215,8 @@ func (c *checker) check(wantVersion string) *Repo {
 		if c.required(rel + "/image.yml") {
 			m = c.imageFile(rel+"/image.yml", &f)
 		}
-		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network}
+		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), Address: f.Address, Fedora: f.Fedora, Update: f.Update,
+			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network}
 		c.compose(img, rel+"/image.yml", m, f.Imports, layers, layerApps, c.apps(rel+"/apps"))
 		img.OK = len(c.fails) == n
 		for _, l := range img.Layers {
@@ -280,7 +292,7 @@ func (c *checker) compose(img *Image, rel string, m *yaml.Node, imports []string
 			continue
 		}
 		seen[l] = true
-		img.Layers = append(img.Layers, Layer{l, filepath.Join(c.root, "layers", l)})
+		img.Layers = append(img.Layers, Layer{l, filepath.Join(c.root, "layers", l), c.fragment("layers/" + l)})
 		for _, a := range slices.Sorted(maps.Keys(layerApps[l])) {
 			if prev, ok := from[a]; ok {
 				c.fail(rel, line, "image %s: layers %s and %s both hold app %s", img.Name, prev, l, a)
