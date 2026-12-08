@@ -2,6 +2,8 @@ package repo
 
 import (
 	"cmp"
+	"encoding/base64"
+	"encoding/binary"
 	"maps"
 	"net/netip"
 	"net/url"
@@ -36,7 +38,7 @@ type imageFile struct {
 type hostFile struct {
 	Image    string `yaml:"image"`
 	Hostname string `yaml:"hostname"`
-	AgeKey   string `yaml:"age_key"`
+	SSHKey   string `yaml:"ssh_host_key"`
 	TestHost bool   `yaml:"test_host"`
 }
 
@@ -92,14 +94,21 @@ var (
 	volumeRe  = regexp.MustCompile(`^(?:data(?:/[^:]+)?:/[^:]*(?::ro)?|config(?:/[^:]+)?:/[^:]*|/[^:]*:/[^:]*(?::ro)?)$`)
 )
 
-func (c *checker) steadFile(wantVersion string) {
+func ValidName(s string) bool { return nameRe.MatchString(s) }
+
+func (c *checker) steadFile(wantVersion string, secrets bool) (editorKeys []string) {
 	const rel = "stead.yml"
 	var s steadFile
 	m := c.load(rel, &s)
 	if m == nil {
-		return
+		return nil
 	}
 	c.require(rel, m, 1, "version")
+	// Without editor keys only the hosts could open a secret, and the recipient
+	// check would call every editor recipient extra.
+	if n := at(m, "editor_keys"); secrets && (n == nil || len(n.Content) == 0) {
+		c.fail(rel, 0, "editor_keys: required, because hosts have secrets/")
+	}
 	if wantVersion != "" && has(m, "version") && s.Version != wantVersion {
 		c.fail(rel, keyLine(m, "version"), "version: %s does not match stead %s", s.Version, wantVersion)
 	}
@@ -108,6 +117,7 @@ func (c *checker) steadFile(wantVersion string) {
 			c.fail(rel, lineOf(at(m, "editor_keys", i), 1), "editor_keys: not an age recipient: %s", k)
 		}
 	}
+	return s.EditorKeys
 }
 
 // RegistryHost reports whether the first part of an image address names a
@@ -150,13 +160,28 @@ func (c *checker) hostFile(rel string, images map[string]bool, secrets bool) hos
 	if h.Image != "" && !images[h.Image] {
 		c.fail(rel, keyLine(m, "image"), "image: no image named %s", h.Image)
 	}
-	if secrets && !has(m, "age_key") {
-		c.fail(rel, 1, "age_key: required, because the host has secrets/")
+	if secrets && !has(m, "ssh_host_key") {
+		c.fail(rel, 1, "ssh_host_key: required, because the host has secrets/")
 	}
-	if h.AgeKey != "" && !ageRe.MatchString(h.AgeKey) {
-		c.fail(rel, keyLine(m, "age_key"), "age_key: not an age recipient: %s", h.AgeKey)
+	if _, ok := sshKey(h.SSHKey); h.SSHKey != "" && !ok {
+		c.fail(rel, keyLine(m, "ssh_host_key"), "ssh_host_key: not an ssh-ed25519 public key: %s", h.SSHKey)
 	}
 	return h
+}
+
+// sshKey returns an ssh-ed25519 public key line in its normal form, the type
+// and the key without the comment, because sops keeps a recipient as written.
+func sshKey(line string) (string, bool) {
+	f := strings.Fields(line)
+	if len(f) < 2 || f[0] != "ssh-ed25519" {
+		return "", false
+	}
+	// The SSH wire form: a length and "ssh-ed25519", then a length and the 32-byte key.
+	b, err := base64.StdEncoding.DecodeString(f[1])
+	if err != nil || len(b) != 51 || binary.BigEndian.Uint32(b) != 11 || string(b[4:15]) != f[0] || binary.BigEndian.Uint32(b[15:]) != 32 {
+		return "", false
+	}
+	return f[0] + " " + f[1], true
 }
 
 func (c *checker) appFile(rel, name string) *App {

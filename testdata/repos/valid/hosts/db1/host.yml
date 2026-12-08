@@ -1,2 +1,3 @@
 image: db
 hostname: db1.example.com
+ssh_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F

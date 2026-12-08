@@ -70,6 +70,15 @@ func load(t *testing.T, muts ...mutation) *repo.Repo {
 	return r
 }
 
+func fixture(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("../../testdata/repos/valid", p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func image(t *testing.T, name string, muts ...mutation) render.Tree {
 	t.Helper()
 	levels, fails := render.Image(load(t, muts...), name, pin)
@@ -424,8 +433,8 @@ func TestHost(t *testing.T) {
 		tree := host(t)
 		want := map[string]string{
 			"etc/hostname":                          "web1.example.com\n",
-			"usr/share/stead/secrets/app.env.sops":  "TOKEN=ENC[placeholder]\n",
-			"usr/share/stead/secrets/site.env.sops": "KEY=ENC[placeholder]\n",
+			"usr/share/stead/secrets/app.env.sops":  fixture(t, "hosts/web1/secrets/app.env.sops"),
+			"usr/share/stead/secrets/site.env.sops": fixture(t, "hosts/web1/secrets/site.env.sops"),
 		}
 		got := map[string]string{}
 		for p, e := range tree {
@@ -444,8 +453,8 @@ func TestHost(t *testing.T) {
 		if len(fails) > 0 || len(hostFails) > 0 {
 			t.Fatalf("render: %v %v", fails, hostFails)
 		}
-		if a, b := text(t, merged(levels), "usr/share/stead/apps/secrets/site.env.sops"), text(t, tree, "usr/share/stead/secrets/site.env.sops"); a != "KEY=x\n" || b != "KEY=ENC[placeholder]\n" {
-			t.Errorf("the app's file is %q and the host's secret %q; want KEY=x and KEY=ENC[placeholder]", a, b)
+		if a, b := text(t, merged(levels), "usr/share/stead/apps/secrets/site.env.sops"), text(t, tree, "usr/share/stead/secrets/site.env.sops"); a != "KEY=x\n" || b != fixture(t, "hosts/web1/secrets/site.env.sops") {
+			t.Errorf("the app's file is %q and the host's secret %q; want KEY=x and the host's site.env.sops", a, b)
 		}
 	})
 	t.Run("Host rootfs replaces the hostname", func(t *testing.T) {

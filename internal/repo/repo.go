@@ -45,8 +45,9 @@ func (c *checker) fail(rel string, line int, format string, a ...any) {
 
 // Load fills it even when it reports failures.
 type Repo struct {
-	Images map[string]*Image
-	Hosts  map[string]*Host
+	Images     map[string]*Image
+	Hosts      map[string]*Host
+	EditorKeys []string // stead.yml's editor_keys
 }
 
 type Layer struct{ Name, Dir, Fragment string }
@@ -63,12 +64,17 @@ type Image struct {
 	Layers    []Layer // in import order
 	Apps      []*App  // the layers' apps with the image's own on top, by name
 	OK        bool
+	public    bool // registry: public
 }
 
 // OK is false when the host or its image failed a check.
 type Host struct {
 	Name, Dir, Image, Hostname string
+	SSHHostKey                 string // "ssh-ed25519 <key>", without the comment; empty when host.yml has none or a bad one
+	Secrets                    []*Secret
 	OK                         bool
+	// Of stead.yml and host.yml. While there are any, the recipient check does not run.
+	Faults []Failure
 }
 
 type App struct {
@@ -189,13 +195,23 @@ func sorted(m map[string]bool) []string {
 }
 
 func (c *checker) check(wantVersion string) *Repo {
+	layers, images, hosts := c.folders("layers"), c.folders("images"), c.folders("hosts")
+	secrets := slices.ContainsFunc(sorted(hosts), func(h string) bool {
+		exists, _ := c.kind("hosts/" + h + "/secrets")
+		return exists
+	})
+	var editors []string
+	var steadFaults []Failure
+	steadOK := false
 	if c.required("stead.yml") {
-		c.steadFile(wantVersion)
+		n := len(c.fails)
+		editors = c.steadFile(wantVersion, secrets)
+		steadFaults = slices.Clone(c.fails[n:])
+		steadOK = len(steadFaults) == 0
 	} else if _, isDir := c.kind("stead.yml"); isDir {
 		c.fail("stead.yml", 0, "not a file")
 	}
-	layers, images, hosts := c.folders("layers"), c.folders("images"), c.folders("hosts")
-	r := &Repo{Images: map[string]*Image{}, Hosts: map[string]*Host{}}
+	r := &Repo{Images: map[string]*Image{}, Hosts: map[string]*Host{}, EditorKeys: editors}
 
 	layerApps := map[string]map[string]*App{}
 	layerOK := map[string]bool{}
@@ -216,7 +232,7 @@ func (c *checker) check(wantVersion string) *Repo {
 			m = c.imageFile(rel+"/image.yml", &f)
 		}
 		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), Address: f.Address, Fedora: f.Fedora, Update: f.Update,
-			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network}
+			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network, public: f.Registry == "public"}
 		c.compose(img, rel+"/image.yml", m, f.Imports, layers, layerApps, c.apps(rel+"/apps"))
 		img.OK = len(c.fails) == n
 		for _, l := range img.Layers {
@@ -227,15 +243,32 @@ func (c *checker) check(wantVersion string) *Repo {
 	for _, h := range sorted(hosts) {
 		n := len(c.fails)
 		rel := "hosts/" + h
-		c.only(rel, map[string]bool{"host.yml": file, "rootfs": dir, "secrets": dir, "age.key.age": file})
+		c.only(rel, map[string]bool{"host.yml": file, "rootfs": dir, "secrets": dir})
 		host := &Host{Name: h, Dir: filepath.Join(c.root, rel)}
+		secrets, secretsDir := c.kind(rel + "/secrets")
+		hostOK := false
+		host.Faults = steadFaults
 		if c.required(rel + "/host.yml") {
-			_, secrets := c.kind(rel + "/secrets")
+			m := len(c.fails)
 			f := c.hostFile(rel+"/host.yml", images, secrets)
 			host.Image, host.Hostname = f.Image, f.Hostname
+			host.SSHHostKey, _ = sshKey(f.SSHKey)
+			host.Faults = append(slices.Clone(steadFaults), c.fails[m:]...)
+			hostOK = len(c.fails) == m
+		}
+		// A plaintext secret is reported even beside other faults.
+		if secretsDir {
+			host.Secrets = c.secrets(rel + "/secrets")
+		}
+		if hostOK && steadOK {
+			c.recipients(host, editors)
 		}
 		img := r.Images[host.Image]
 		host.OK = len(c.fails) == n && img != nil && img.OK
+		if host.OK {
+			c.hostSecrets(host, img, rel+"/host.yml")
+			host.OK = len(c.fails) == n
+		}
 		r.Hosts[h] = host
 	}
 	return r

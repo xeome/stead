@@ -34,18 +34,18 @@ Each `images/<name>/` folder SHALL hold `image.yml`, and each `hosts/<name>/` fo
 - **THEN** stead prints `hosts/db1/host.yml: missing` and exits 1
 
 ### Requirement: Allowed entries
-A layer folder SHALL hold only `apps/`, `rootfs/` and `Containerfile`. An image folder SHALL hold only `image.yml`, `apps/`, `rootfs/` and `Containerfile`. A host folder SHALL hold only `host.yml`, `rootfs/`, `secrets/` and `age.key.age`, the host's private age key encrypted to the editor keys. Any other direct entry SHALL fail as `<path>: unexpected entry`. stead SHALL ignore entries whose name starts with a dot.
+A layer folder SHALL hold only `apps/`, `rootfs/` and `Containerfile`. An image folder SHALL hold only `image.yml`, `apps/`, `rootfs/` and `Containerfile`. A host folder SHALL hold only `host.yml`, `rootfs/` and `secrets/`. Any other direct entry SHALL fail as `<path>: unexpected entry`. stead SHALL ignore entries whose name starts with a dot.
 
 #### Scenario: Unexpected entry in an image folder
 - **WHEN** the repo holds a file `images/web/notes.txt`
 - **THEN** stead prints `images/web/notes.txt: unexpected entry` and exits 1
 
 #### Scenario: Dot entries and nested files are ignored
-- **WHEN** the repo holds `images/web/.editorconfig`, `images/web/apps/.keep`, `layers/base/rootfs/etc/motd` and `hosts/web1/secrets/app.env.sops`
+- **WHEN** the repo holds `images/web/.editorconfig`, `images/web/apps/.keep`, `layers/base/rootfs/etc/motd`, `hosts/web1/secrets/.keep` and the sops-encrypted `hosts/web1/secrets/app.env.sops`
 - **THEN** `stead check` reports nothing for them and exits 0
 
 ### Requirement: Folder contents
-stead SHALL check the contents of `rootfs/`, `secrets/` and an app's folder only for the image-content rules, which are path clashes and generated paths, and for the source of a `config` volume, which SHALL exist in the app's folder.
+stead SHALL check the contents of `rootfs/` and an app's folder only for the image-content rules, which are path clashes and generated paths, and for the source of a `config` volume, which SHALL exist in the app's folder. `secrets/` SHALL hold only `<name>.env.sops` files, which stead checks by the secret rules of `stead check`.
 
 #### Scenario: Config volume source that does not exist
 - **WHEN** a `volumes` entry of `images/web/apps/site.yml` on line 7 is `config/nope.txt:/etc/site/conf.txt` and there is no `images/web/apps/site/nope.txt`

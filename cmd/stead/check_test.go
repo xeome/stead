@@ -102,6 +102,16 @@ func TestCheck(t *testing.T) {
 		site  = "images/web/apps/site.yml"
 		forum = "images/db/apps/forum.yml"
 		db1   = "hosts/db1/host.yml"
+
+		web1Host     = "hosts/web1/host.yml"
+		siteSecret   = "hosts/web1/secrets/site.env.sops"
+		appSecret    = "hosts/web1/secrets/app.env.sops"
+		web1KeyShort = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu/XRV//HL7LRji1wEWTgC8uDU0xhYe7N7IjEX"
+		web1Key      = web1KeyShort + " root@web1"
+		testKeyShort = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINp8Jz1r7jLIsZtY/ive/ybo82Kj0IhBGcUrYPjFBF3j"
+		testKey      = testKeyShort + " root@web1-test"
+		yubikey      = "age1yubikey1qwt50d05nh5vutpdzmlg5wn80xq5negm4uj9ghv0snvdd3yysf5yw3rhl3t"
+		otherAge     = "age1lggyhqrw2nlhcxprm67z43rta597azn8gknawjehu9d9dl0jq3yqqvfafg"
 	)
 	tests := []struct {
 		name string
@@ -110,10 +120,10 @@ func TestCheck(t *testing.T) {
 	}{
 		// stead-check
 		{"Valid repo passes", nil, nil},
-		{"Second document in host.yml", []mutation{write(db1, "image: db\nhostname: db1.example.com\n---\nimage: web\n")},
+		{"Second document in host.yml", []mutation{remove("hosts/db1/secrets"), write(db1, "image: db\nhostname: db1.example.com\n---\nimage: web\n")},
 			[]string{"hosts/db1/host.yml:3: more than one document"}},
-		{"Empty trailing document is ignored", []mutation{write(db1, "image: db\nhostname: db1.example.com\n---\n")}, nil},
-		{"Second document after an empty one", []mutation{write(db1, "---\n---\nimage: db\n")}, []string{
+		{"Empty trailing document is ignored", []mutation{write(db1, "image: db\nhostname: db1.example.com\nssh_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F\n---\n")}, nil},
+		{"Second document after an empty one", []mutation{remove("hosts/db1/secrets"), write(db1, "---\n---\nimage: db\n")}, []string{
 			"hosts/db1/host.yml:1: image: required",
 			"hosts/db1/host.yml:1: hostname: required",
 			"hosts/db1/host.yml:2: more than one document",
@@ -123,6 +133,7 @@ func TestCheck(t *testing.T) {
 		{"Wrong value in a flow mapping", []mutation{write("images/web/apps/y.yml", "{image: registry.example.com/y:1, port: eighty, host_port: 9000, memory: 64M}\n")},
 			[]string{`images/web/apps/y.yml:1: port: want a whole number, got "eighty"`}},
 		{"Faults in two files", []mutation{
+			remove("hosts/db1/secrets"),
 			write("stead.yml", "version: 0.1.0\ncolour: blue\neditor_keys: [ssh-rsa AAAA]\n"),
 			write(db1, "image: db\n"),
 		}, []string{
@@ -132,13 +143,13 @@ func TestCheck(t *testing.T) {
 		}},
 		{"Unknown key", []mutation{replace(db1, "db1.example.com\n", "db1.example.com\ncolour: blue\n")},
 			[]string{"hosts/db1/host.yml:3: colour: unknown key"}},
-		{"Empty host.yml", []mutation{write(db1, "")},
+		{"Empty host.yml", []mutation{remove("hosts/db1/secrets"), write(db1, "")},
 			[]string{"hosts/db1/host.yml:1: image: required", "hosts/db1/host.yml:1: hostname: required"}},
-		{"Comment-only host.yml", []mutation{write(db1, "# nothing yet\n")},
+		{"Comment-only host.yml", []mutation{remove("hosts/db1/secrets"), write(db1, "# nothing yet\n")},
 			[]string{"hosts/db1/host.yml:1: image: required", "hosts/db1/host.yml:1: hostname: required"}},
-		{"Null host.yml", []mutation{write(db1, "~\n")},
+		{"Null host.yml", []mutation{remove("hosts/db1/secrets"), write(db1, "~\n")},
 			[]string{"hosts/db1/host.yml:1: image: required", "hosts/db1/host.yml:1: hostname: required"}},
-		{"host.yml that is only a document marker", []mutation{write(db1, "---\n")},
+		{"host.yml that is only a document marker", []mutation{remove("hosts/db1/secrets"), write(db1, "---\n")},
 			[]string{"hosts/db1/host.yml:1: image: required", "hosts/db1/host.yml:1: hostname: required"}},
 		{"image.yml that is null", []mutation{write("images/db/image.yml", "null\n")},
 			[]string{"images/db/image.yml:1: address: required", "images/db/image.yml:1: fedora: required"}},
@@ -165,8 +176,10 @@ func TestCheck(t *testing.T) {
 			write("images/web/.editorconfig", "root = true\n"),
 			write("images/web/apps/.keep", ""),
 			write("layers/base/rootfs/etc/motd", "Welcome.\n"),
-			write("hosts/web1/secrets/app.env.sops", "TOKEN=ENC[placeholder]\n"),
+			write("hosts/web1/secrets/.keep", ""),
 		}, nil},
+		{"age.key.age in a host folder", []mutation{write("hosts/web1/age.key.age", "x\n")},
+			[]string{"hosts/web1/age.key.age: unexpected entry"}},
 		{"App folder without its file", []mutation{write("layers/base/apps/orphan/conf.txt", "x\n")},
 			[]string{"layers/base/apps/orphan: no orphan.yml beside it"}},
 		{"An apps entry that is a file", []mutation{remove("images/db/apps"), write("images/db/apps", "x\n")},
@@ -270,6 +283,7 @@ func TestCheck(t *testing.T) {
 			write("images/web/apps/secrets/site.env.sops", "KEY=x\n"),
 		}, nil},
 		{"Render failure beside a format failure", []mutation{
+			remove("hosts/db1/secrets"),
 			write(db1, "image: db\n"),
 			write("layers/extra/rootfs/etc/motd", "Extra.\n"),
 			replace(web, "  - base\n", "  - base\n  - extra\n"),
@@ -283,7 +297,7 @@ func TestCheck(t *testing.T) {
 		}, []string{"images/web/image.yml:8: imports: no layer named nope"}},
 
 		// stead-yml
-		{"stead.yml without version", []mutation{write("stead.yml", "release_branch: main\n")},
+		{"stead.yml without version", []mutation{write("stead.yml", "release_branch: main\neditor_keys: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]\n")},
 			[]string{"stead.yml:1: version: required"}},
 		{"Editor key that is not an age recipient", []mutation{
 			replace("stead.yml", "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p", "ssh-ed25519 AAAAC3Nza"),
@@ -318,19 +332,81 @@ func TestCheck(t *testing.T) {
 			[]string{"images/web/image.yml:10: network: not a subnet: 10.89.0.1/24"}},
 
 		// host-yml
-		{"host.yml without hostname", []mutation{write(db1, "image: db\n")},
+		{"host.yml without hostname", []mutation{remove("hosts/db1/secrets"), write(db1, "image: db\n")},
 			[]string{"hosts/db1/host.yml:1: hostname: required"}},
 		{"test_host is not true or false", []mutation{replace("hosts/web1-test/host.yml", "test_host: true", "test_host: maybe")},
 			[]string{`hosts/web1-test/host.yml:3: test_host: want true or false, got "maybe"`}},
 		{"Host names a missing image", []mutation{replace(db1, "image: db", "image: nope")},
 			[]string{"hosts/db1/host.yml:1: image: no image named nope"}},
-		{"Host with secrets and no age_key", []mutation{
-			replace("hosts/web1/host.yml", "age_key: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p\n", ""),
-		}, []string{"hosts/web1/host.yml:1: age_key: required, because the host has secrets/"}},
+		{"Host with secrets and no ssh_host_key", []mutation{replace(web1Host, "ssh_host_key: "+web1Key+"\n", "")},
+			[]string{"hosts/web1/host.yml:1: ssh_host_key: required, because the host has secrets/"}},
+		{"Host ssh_host_key that is not an ssh-ed25519 key", []mutation{replace(web1Host, web1Key, "hello")},
+			[]string{"hosts/web1/host.yml:3: ssh_host_key: not an ssh-ed25519 public key: hello"}},
+		{"ssh_host_key that is an RSA key", []mutation{replace(web1Host, web1Key, "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7")},
+			[]string{"hosts/web1/host.yml:3: ssh_host_key: not an ssh-ed25519 public key: ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7"}},
+		{"ssh_host_key with a cut key", []mutation{replace(web1Host, web1Key, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu")},
+			[]string{"hosts/web1/host.yml:3: ssh_host_key: not an ssh-ed25519 public key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu"}},
+		{"Host without secrets needs no ssh_host_key", []mutation{
+			remove("hosts/web1/secrets"), replace(web1Host, "ssh_host_key: "+web1Key+"\n", ""), replace(site, "secrets: [site]\n", ""),
+		}, nil},
 
-		{"Host age_key that is not an age recipient", []mutation{
-			replace("hosts/web1/host.yml", "age_key: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p", "age_key: hello"),
-		}, []string{"hosts/web1/host.yml:3: age_key: not an age recipient: hello"}},
+		// stead-check: secrets
+		{"Secret file missing an editor key", []mutation{replace(siteSecret, "sops_age__list_2__map_enc=placeholder\nsops_age__list_2__map_recipient="+yubikey+"\n", "")},
+			[]string{"hosts/web1/secrets/site.env.sops: missing recipient " + yubikey}},
+		{"Secret file with an extra recipient", []mutation{replace(siteSecret, "sops_unencrypted_suffix=", "sops_age__list_3__map_recipient="+otherAge+"\nsops_unencrypted_suffix=")},
+			[]string{"hosts/web1/secrets/site.env.sops:8: extra recipient " + otherAge}},
+		{"Secret files encrypted to an old host key", []mutation{replace(web1Host, web1Key, testKey)}, []string{
+			"hosts/web1/secrets/app.env.sops: missing recipient " + testKeyShort,
+			"hosts/web1/secrets/app.env.sops:3: extra recipient " + web1KeyShort,
+			"hosts/web1/secrets/site.env.sops: missing recipient " + testKeyShort,
+			"hosts/web1/secrets/site.env.sops:3: extra recipient " + web1KeyShort,
+		}},
+		{"Secret file with a recipient of another kind", []mutation{replace(siteSecret, "sops_unencrypted_suffix=", "sops_pgp__list_0__map_enc=placeholder\nsops_pgp__list_0__map_fp=85D77543B3D624B63CEA9E6DBC17301B491B3F21\n"+
+			"sops_kms__list_0__map_arn=arn:aws:kms:us-east-1:111122223333:key/placeholder\nsops_kms__list_0__map_context__map_Foo=bar\nsops_kms__list_0__map_enc=placeholder\nsops_unencrypted_suffix=")},
+			[]string{"hosts/web1/secrets/site.env.sops:8: extra recipient of type pgp", "hosts/web1/secrets/site.env.sops:10: extra recipient of type kms"}},
+		{"Secret files without editor keys", []mutation{write("stead.yml", "version: 0.1.0\n")},
+			[]string{"stead.yml: editor_keys: required, because hosts have secrets/"}},
+		{"Plaintext value in a sops file", []mutation{replace(appSecret, "type:str]\n", "type:str]\nEMPTY=\nX_unencrypted=v\nPASSWORD=hunter2\n")},
+			[]string{"hosts/web1/secrets/app.env.sops:4: PASSWORD: plaintext value"}},
+		{"Plaintext value in a sops file with another selector", []mutation{
+			replace(appSecret, "type:str]\n", "type:str]\nPASSWORD=hunter2\n"),
+			replace(appSecret, "sops_unencrypted_suffix=_unencrypted", "sops_encrypted_regex=^TOKEN$"),
+		}, []string{
+			"hosts/web1/secrets/app.env.sops:2: PASSWORD: plaintext value",
+			"hosts/web1/secrets/app.env.sops:9: sops_encrypted_regex: set outside stead; copy its values (sops decrypt --input-type dotenv --output-type dotenv hosts/web1/secrets/app.env.sops), delete it and run stead secret edit web1 app",
+		}},
+		{"Unencrypted suffix set outside stead", []mutation{
+			replace(appSecret, "type:str]\n", "type:str]\nPASSWORD=hunter2\n"),
+			replace(appSecret, "sops_unencrypted_suffix=_unencrypted", "sops_unencrypted_suffix=RD"),
+		}, []string{
+			"hosts/web1/secrets/app.env.sops:2: PASSWORD: plaintext value",
+			"hosts/web1/secrets/app.env.sops:9: sops_unencrypted_suffix: set outside stead; copy its values (sops decrypt --input-type dotenv --output-type dotenv hosts/web1/secrets/app.env.sops), delete it and run stead secret edit web1 app",
+		}},
+		{"Plaintext secret file", []mutation{write(appSecret, "TOKEN=hunter2\n")},
+			[]string{"hosts/web1/secrets/app.env.sops: plaintext: no sops metadata"}},
+		{"Plaintext secret beside a host.yml fault", []mutation{write(appSecret, "TOKEN=hunter2\n"), write(web1Host, "image: web\n")}, []string{
+			"hosts/web1/host.yml:1: hostname: required",
+			"hosts/web1/host.yml:1: ssh_host_key: required, because the host has secrets/",
+			"hosts/web1/secrets/app.env.sops: plaintext: no sops metadata",
+		}},
+		{"Secret file with another name", []mutation{write("hosts/web1/secrets/notes.txt", "x\n")},
+			[]string{"hosts/web1/secrets/notes.txt: not a secret file: want <name>.env.sops"}},
+		{"Secret file with an uppercase name", []mutation{write("hosts/web1/secrets/Site.env.sops", "x\n")},
+			[]string{"hosts/web1/secrets/Site.env.sops: not a secret file: want <name>.env.sops"}},
+		{"Key name in two secret files", []mutation{replace(appSecret, "TOKEN=", "KEY=")},
+			[]string{"hosts/web1/secrets/site.env.sops:1: KEY: also in app.env.sops"}},
+		{"App secret missing on a host", []mutation{remove("hosts/web1-test/secrets/site.env.sops")},
+			[]string{"hosts/web1-test/host.yml: secrets/site.env.sops: missing, app site lists secret site"}},
+		{"Pod secret missing on a host", []mutation{remove("hosts/db1/secrets/forum.env.sops")},
+			[]string{"hosts/db1/host.yml: secrets/forum.env.sops: missing, app forum lists secret forum"}},
+		{"Private registry without its login", []mutation{remove("hosts/db1/secrets/registry.env.sops")},
+			[]string{"hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set registry: public"}},
+		{"Registry login without REGISTRY_TOKEN", []mutation{replace("hosts/db1/secrets/registry.env.sops", "REGISTRY_TOKEN=", "REGISTRY_TOKN=")},
+			[]string{"hosts/db1/host.yml: secrets/registry.env.sops: REGISTRY_TOKEN: missing"}},
+		{"A host missing a secret is not rendered", []mutation{
+			remove("hosts/db1/secrets/registry.env.sops"),
+			write("hosts/db1/rootfs/usr/lib/stead/registry", "other.example.com\n"),
+		}, []string{"hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set registry: public"}},
 
 		// app-format
 		{"App without image", []mutation{replace("images/web/apps/y.yml", "image: registry.example.com/y:1\n", "")},
@@ -489,7 +565,7 @@ func TestCheckVersion(t *testing.T) {
 	}{
 		{"Release CLI with the matching version", relBin,
 			[]mutation{replace("stead.yml", "version: 0.1.0", "version: 9.9.9")}, nil, 0, false},
-		{"Release CLI with another version", relBin, []mutation{write("stead.yml", "version: 0.1.0\n")},
+		{"Release CLI with another version", relBin, []mutation{write("stead.yml", "version: 0.1.0\neditor_keys: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]\n")},
 			[]string{"stead.yml:1: version: 0.1.0 does not match stead 9.9.9"}, 1, false},
 		{"Dev CLI warns", devBin, nil, nil, 0, true},
 	}
@@ -501,6 +577,18 @@ func TestCheckVersion(t *testing.T) {
 					code, got, stderr, tt.wantCode, tt.want, tt.wantStderr)
 			}
 		})
+	}
+}
+
+func TestCheckFixAfterTheFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/valid")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(devBin, "check", dir, "--fix").Output()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 2 || len(out) != 0 {
+		t.Errorf("err %v, stdout %q; want exit 2 and the usage on stderr", err, out)
 	}
 }
 

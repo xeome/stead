@@ -86,20 +86,13 @@ func Host(r *repo.Repo, name string) (Tree, []repo.Failure) {
 	}
 	b := &builder{dir: h.Dir, tree: Tree{}, gen: img.gen}
 	b.add("etc/hostname", "the hostname", []byte(h.Hostname+"\n"), 0o644)
-	secrets, err := os.ReadDir(filepath.Join(h.Dir, "secrets"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		b.fail(h.Dir, "%v", err)
-	}
-	for _, s := range secrets {
-		if !strings.HasSuffix(s.Name(), ".env.sops") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(h.Dir, "secrets", s.Name()))
+	for _, s := range h.Secrets {
+		data, err := os.ReadFile(s.Path)
 		if err != nil {
 			b.fail(h.Dir, "%v", err)
 			continue
 		}
-		b.add("usr/share/stead/secrets/"+s.Name(), "host "+name+"'s secrets", data, 0o644)
+		b.add("usr/share/stead/secrets/"+s.Name, "host "+name+"'s secrets", data, 0o644)
 	}
 	b.overlay(b.tree, b.files(filepath.Join(h.Dir, "rootfs")), "host "+name)
 	return b.tree, b.fails

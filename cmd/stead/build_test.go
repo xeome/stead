@@ -152,7 +152,7 @@ func runBuild(t *testing.T, bin string, args, env []string, muts ...mutation) bu
 
 func TestBuild(t *testing.T) {
 	t.Run("Failing check stops the build", func(t *testing.T) {
-		b := runBuild(t, devBin, nil, nil, write("hosts/db1/host.yml", "image: db\n"))
+		b := runBuild(t, devBin, nil, nil, remove("hosts/db1/secrets"), write("hosts/db1/host.yml", "image: db\n"))
 		if want := []string{"hosts/db1/host.yml:1: hostname: required", ""}; b.code != 1 || !slices.Equal(b.stdout, want) || b.podman != nil {
 			t.Errorf("exit %d, stdout %q, podman ran %q; want exit 1, stdout %q and no podman command", b.code, b.stdout, b.podman, want)
 		}

@@ -1,3 +1,4 @@
 image: web
 hostname: web1-test.example.com
 test_host: true
+ssh_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINp8Jz1r7jLIsZtY/ive/ybo82Kj0IhBGcUrYPjFBF3j root@web1-test
