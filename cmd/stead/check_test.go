@@ -296,6 +296,8 @@ func TestCheck(t *testing.T) {
 		}, nil},
 		{"Address without a path", []mutation{replace(web, "address: registry.example.com/stead/web", "address: web")},
 			[]string{"images/web/image.yml:1: address: not registry/path: web"}},
+		{"Address without a registry host", []mutation{replace(web, "address: registry.example.com/stead/web", "address: user/img")},
+			[]string{"images/web/image.yml:1: address: not registry/path: user/img"}},
 		{"Relative data_root", []mutation{replace(web, "data_root: /var/lib/appdata", "data_root: var/lib/appdata")},
 			[]string{"images/web/image.yml:4: data_root: not an absolute path: var/lib/appdata"}},
 		{"Import of a missing layer", []mutation{replace(web, "  - base\n", "  - nope\n")},

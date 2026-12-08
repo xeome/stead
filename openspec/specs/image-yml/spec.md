@@ -20,11 +20,15 @@ images/<name>/image.yml defines one shared host image: where it is pushed, its F
 - **THEN** `stead check` exits 0
 
 ### Requirement: Address is registry/path
-`address` SHALL be a registry host followed by a path, such as `registry.example.com/stead/web`.
+`address` SHALL be a registry host followed by a path, such as `registry.example.com/stead/web`. The registry host is the part before the first `/` and SHALL contain `.` or `:` or be `localhost`.
 
 #### Scenario: Address without a path
 - **WHEN** line 1 of `images/web/image.yml` is `address: web`
 - **THEN** stead prints `images/web/image.yml:1: address: not registry/path: web` and exits 1
+
+#### Scenario: Address without a registry host
+- **WHEN** line 1 of `images/web/image.yml` is `address: user/img`
+- **THEN** stead prints `images/web/image.yml:1: address: not registry/path: user/img` and exits 1
 
 ### Requirement: data_root is absolute
 `data_root` SHALL be an absolute path.

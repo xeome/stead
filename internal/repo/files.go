@@ -116,7 +116,7 @@ func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {
 		return emptyMap
 	}
 	c.require(rel, m, 1, "address", "fedora")
-	if img.Address != "" && !addressRe.MatchString(img.Address) {
+	if host, _, _ := strings.Cut(img.Address, "/"); img.Address != "" && (!addressRe.MatchString(img.Address) || !strings.ContainsAny(host, ".:") && host != "localhost") {
 		c.fail(rel, keyLine(m, "address"), "address: not registry/path: %s", img.Address)
 	}
 	if img.DataRoot != "" && !path.IsAbs(img.DataRoot) {
