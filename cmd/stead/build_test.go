@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fakePodman = `#!/bin/sh
@@ -142,7 +144,9 @@ func runStead(t *testing.T, bin string, b built, args, env []string) built {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command(bin, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = b.dir
 	cmd.Env = append(append(append(os.Environ(), gitEnv...), "PATH="+fakes+":"+os.Getenv("PATH"), "OUT="+b.out), env...)
 	var out, errb bytes.Buffer
@@ -150,6 +154,8 @@ func runStead(t *testing.T, bin string, b built, args, env []string) built {
 	err := cmd.Run()
 	var ee *exec.ExitError
 	switch {
+	case ctx.Err() != nil:
+		t.Fatalf("stead %s hung: no exit within 30 s\n%s", strings.Join(args, " "), errb.String())
 	case err == nil:
 	case errors.As(err, &ee):
 		b.code = ee.ExitCode()
@@ -307,6 +313,23 @@ func TestBuild(t *testing.T) {
 		if b.code != 1 || n != 1 || b.podman != nil {
 			t.Errorf("exit %d, %d stderr lines name skopeo, podman ran %q; want exit 1, one line and no podman command\n%s",
 				b.code, n, b.podman, strings.Join(b.stderr, "\n"))
+		}
+	})
+
+	t.Run("tar fails to unpack the committed source", func(t *testing.T) {
+		bin := t.TempDir() // replaces runStead's PATH, so it needs the fake podman too
+		for f, s := range map[string]string{"tar": "#!/bin/sh\nexit 2\n", "podman": fakePodman} {
+			write(filepath.Join(bin, f), s)(t, "/")
+			if err := os.Chmod(filepath.Join(bin, f), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Past the 64 KiB pipe buffer, so git archive blocks on a full pipe unless tar's exit breaks it.
+		big := write("big", strings.Repeat("x", 1<<20))
+		b := runBuild(t, devBin, nil, []string{"PATH=" + bin + ":" + os.Getenv("PATH")}, big, committed)
+		if b.code != 1 || !slices.ContainsFunc(b.stderr, func(l string) bool { return strings.HasPrefix(l, "stead: git archive HEAD: ") }) || b.podman != nil {
+			t.Errorf("exit %d, podman ran %q; want exit 1, a stderr line \"stead: git archive HEAD: ...\" and no podman command\n%s",
+				b.code, b.podman, strings.Join(b.stderr, "\n"))
 		}
 	})
 

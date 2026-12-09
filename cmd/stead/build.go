@@ -81,9 +81,15 @@ func source(dir string) (src, revision string, err error) {
 		return "", "", err
 	}
 	archive, untar := git("archive", "HEAD"), exec.Command("tar", "-x", "-C", src)
-	untar.Stdin, _ = archive.StdoutPipe()
+	pr, err := archive.StdoutPipe()
+	if err != nil {
+		os.RemoveAll(src)
+		return "", "", err
+	}
+	untar.Stdin = pr
 	archive.Stderr, untar.Stderr = os.Stderr, os.Stderr
-	if err := untar.Start(); err == nil {
+	if err = untar.Start(); err == nil {
+		pr.Close() // tar holds its own copy; ours would keep git archive blocked on a full pipe after tar exits
 		err = archive.Run()
 		if werr := untar.Wait(); err == nil {
 			err = werr
