@@ -13,7 +13,7 @@ jobs:
     # go test runs caddy and podman's quadlet generator. Ubuntu's podman 4.9 has no .pod units and no Memory= key.
     container: quay.io/fedora/fedora:44
     steps:
-      - run: dnf -y install git tar podman caddy age openssh-clients
+      - run: dnf -y install git tar podman caddy age openssh-clients yq jq
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The workspace is owned by uid 1001 but steps run as root, and checkout's safe.directory is gone after its step, so go build's VCS stamping would fail.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
