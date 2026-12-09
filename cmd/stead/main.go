@@ -20,7 +20,7 @@ import (
 // A release commit drops
 // "-dev" and is tagged; the next commit moves to the next "-dev".
 // -ldflags "-X main.version=..." overrides it.
-var version = "0.1.0"
+var version = "0.1.1-dev"
 
 // commit is set with -ldflags "-X main.commit=<sha>" for a release build,
 // which has no .git to read and counts as built from a clean tree.
