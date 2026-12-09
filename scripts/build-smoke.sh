@@ -144,7 +144,7 @@ in_image "$shared" 'getent passwd caddy >/dev/null' || fail "the image has no ca
 in_image "$shared" 'out=$(systemd-analyze verify caddy.service 2>&1) && [ -z "$out" ] || { printf "%s\n" "$out" >&2; exit 1; }' || fail "systemd-analyze verify caddy.service failed"
 in_image "$shared" 'semanage boolean -l -C | grep -q "^httpd_can_network_connect *(on"' || fail "httpd_can_network_connect is not on"
 in_image "$one" 'caddy adapt --config /usr/share/stead/caddy/Caddyfile 2>/dev/null | grep -q one-snippet.example.com' || fail "host one's Caddy snippet is not imported"
-! grep -q var-tmpfiles "$tmp/log" || fail "bootc container lint warns about /var: $(grep var-tmpfiles "$tmp/log")"
+! grep -q '^Lint warning' "$tmp/log" || fail "bootc container lint warns: $(grep -A3 '^Lint warning' "$tmp/log")"
 
 # The fragment made the folder 0700. The host's file in it must not reset that.
 got=$(in_image "$one" 'stat -c "%a %u:%g" /usr/share/private; stat -c "%u:%g" /usr/share/private/note /etc/motd /etc/issue /usr/libexec/stead/update /etc/hostname')
@@ -191,7 +191,8 @@ podman image exists "$one" || fail "host two failed, and host one has no image"
 
 mkdir -p "$repo/hosts/two/rootfs/root"
 echo "note" >"$repo/hosts/two/rootfs/root/note"
-fails "a host file under /root" "stead: /root/note is under /var"
+# Podman 5.7 fails at ADD before stead's own check. grep -F takes each line as a pattern, so either message passes.
+fails "a host file under /root" "stead: /root/note is under /var"$'\n'"open /root/note: no such file or directory"
 
 echo "RUN dnf -y remove greenboot" >>"$repo/layers/base/Containerfile"
 fails "a fragment that removes greenboot" "greenboot-healthcheck.service does not exist"

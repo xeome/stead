@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    # go test runs caddy and podman's quadlet generator. Ubuntu's podman 4.9 has no .pod units and no Memory= key.
+    container: quay.io/fedora/fedora:44
+    steps:
+      - run: dnf -y install git tar podman caddy age openssh-clients
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The workspace is owned by uid 1001 but steps run as root, and checkout's safe.directory is gone after its step, so go build's VCS stamping would fail.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install sops
+        run: |
+          curl -fsSLo /usr/local/bin/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  /usr/local/bin/sops" | sha256sum -c -
+          chmod 755 /usr/local/bin/sops
+      - run: go vet ./...
+      - run: go test ./...
+
+  build-smoke:
+    # Ubuntu 24.04's podman 4.9 (buildah 1.33) rejects RUN heredocs.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # skopeo before 1.25 ignores CONTAINERS_REGISTRIES_CONF, which build-smoke.sh sets, but reads this user file.
+      # The location has no port, so it covers the smoke registry's random port only by a prefix match that upstream marks "don't rely on".
+      - name: Let skopeo reach the smoke registry without TLS
+        run: |
+          mkdir -p ~/.config/containers
+          printf '[[registry]]\nlocation = "127.0.0.1"\ninsecure = true\n' >~/.config/containers/registries.conf
+      - run: scripts/build-smoke.sh
