@@ -19,7 +19,7 @@ print(staged["image"]["imageDigest"] if staged and staged.get("image") else "")'
 # rollback.
 trap 'rpm-ostree cleanup -p' EXIT
 
-if grep -qxF -- "$staged" "$R/var/lib/stead/bad-digests" 2>/dev/null; then
+if grep -qxF -- "$staged" "$R/var/lib/stead/bad-digests"; then
 	echo "stead-update: $staged failed its health checks on this host before, not applying it"
 	exit 0
 fi

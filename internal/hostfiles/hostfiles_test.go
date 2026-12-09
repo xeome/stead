@@ -224,6 +224,7 @@ func TestUpdater(t *testing.T) {
 
 	t.Run("Rolled-back image is skipped", func(t *testing.T) {
 		h := newHost(t, Settings{})
+		writeFile(t, filepath.Join(h.root, badList), "", 0o644) // tmpfiles.d/stead.conf creates it at boot
 		red := afterApply(t)
 		h.fakeBootc(red, red)
 		if code := h.run(redRecord); code != 0 {
@@ -699,6 +700,22 @@ func TestHostKeyLabel(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []string{"z", "/etc/ssh/ssh_host_ed25519_key", "0600", "root", "root", "-"}
+		for _, line := range strings.Split(readFile(t, filepath.Join(dir, "usr/lib/tmpfiles.d/stead.conf")), "\n") {
+			if slices.Equal(strings.Fields(line), want) {
+				return
+			}
+		}
+		t.Errorf("tmpfiles.d/stead.conf has no line %q", strings.Join(want, " "))
+	})
+}
+
+func TestBadDigestList(t *testing.T) {
+	t.Run("Bad-digest list is created at boot", func(t *testing.T) {
+		dir := t.TempDir()
+		if _, _, err := Write(dir, Settings{}); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"f", "/" + badList, "0644", "root", "root", "-"}
 		for _, line := range strings.Split(readFile(t, filepath.Join(dir, "usr/lib/tmpfiles.d/stead.conf")), "\n") {
 			if slices.Equal(strings.Fields(line), want) {
 				return
