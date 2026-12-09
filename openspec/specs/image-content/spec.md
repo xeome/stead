@@ -33,19 +33,22 @@ A single-container app SHALL run with `UserNS=auto`, or `UserNS=host` with `host
 - **THEN** `y.container` holds `UserNS=host`
 
 ### Requirement: Autostart in the unit
-With autostart a container unit SHALL hold `Restart=always`, and a single-container app or a pod SHALL hold `WantedBy=multi-user.target`. Without it the unit SHALL hold `Restart=on-failure` and no `[Install]` section.
+With autostart a container unit and a pod unit SHALL hold `Restart=always`, and a single-container app or a pod SHALL hold `WantedBy=multi-user.target`. Without it the unit SHALL hold `Restart=on-failure` and no `[Install]` section.
 
 #### Scenario: App with autostart: false
 - **WHEN** app `y` sets `autostart: false`
 - **THEN** `y.container` holds `Restart=on-failure` and no `[Install]` section
 
+#### Scenario: Pod app without autostart
+- **WHEN** pod app `forum` sets `autostart: false`
+- **THEN** `forum.pod` holds `Restart=on-failure` and no `[Install]` section
+
 ### Requirement: Pod units
-A pod app `<app>` SHALL become `<app>.pod` with `PodName=<app>` and `UserNS=auto`, and one `<app>-<name>.container` per member with `ContainerName=<app>-<name>` and `Pod=<app>.pod`. The pod unit SHALL hold the `Network=` and `PublishPort=` lines and the `[Install]` section; a member unit SHALL hold none of them and no `UserNS=`.
+A pod app `<app>` SHALL become `<app>.pod` with `PodName=<app>` and `UserNS=auto`, and one `<app>-<name>.container` per member with `ContainerName=<app>-<name>` and `Pod=<app>.pod`. The pod unit SHALL hold the `Network=` and `PublishPort=` lines, the `[Install]` section, and in its service the lines every container unit's service holds, because each member stops with the pod's service. A member unit SHALL hold no `Network=`, `PublishPort=` or `UserNS=` line and no `[Install]` section.
 
 #### Scenario: Pod app becomes a pod unit and member units
 - **WHEN** image `db` holds pod app `forum` with `host_port: 8080`, `port: 3000`, `network: own` and members `app` and `db`
-- **THEN** `forum.pod` holds `Network=forum.network` and `PublishPort=127.0.0.1:8080:3000`, and `forum-app.container` holds `ContainerName=forum-app` and `Pod=forum.pod`
-
+- **THEN** `forum.pod` holds `Network=forum.network`, `PublishPort=127.0.0.1:8080:3000` and in its service `LockPersonality=true`, `RestrictRealtime=true` and `RestrictSUIDSGID=true`, and `forum-app.container` holds `ContainerName=forum-app` and `Pod=forum.pod`
 ### Requirement: Unit names
 Two units of one image SHALL NOT take the same systemd service name or Podman container name. A container takes its `ContainerName`, a pod takes `<app>-pod` and, for its infra container, `<app>-infra`, and a network takes `<name>-network`. `stead check` SHALL report a clash at the image's folder, naming both units.
 

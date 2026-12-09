@@ -284,12 +284,14 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 		if a.Autostart {
 			install, restart = []string{"WantedBy=multi-user.target"}, "Restart=always"
 		}
+		service := []string{restart, "RestartSec=10", "LockPersonality=true", "RestrictRealtime=true", "RestrictSUIDSGID=true"}
 		var services []string
 		var urls []probe
 		if a.Pod {
 			b.name(a.Name+"-infra", who+"'s infra container")
 			pod := append([]string{"PodName=" + a.Name, "UserNS=auto"}, outside...)
-			b.unit(a.Name+".pod", who, unitText(section{"Pod", pod}, section{"Install", install}))
+			b.unit(a.Name+".pod", who, unitText(section{"Pod", pod},
+				section{"Service", service}, section{"Install", install}))
 			services, install = []string{a.Name + "-pod.service"}, nil // the pod's service starts its members
 		}
 		dataDirs[path.Join(img.DataRoot, a.Name)] = true
@@ -343,7 +345,6 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 			if !a.Pod {
 				k = append(k, outside...)
 			}
-			service := []string{restart, "RestartSec=10", "LockPersonality=true", "RestrictRealtime=true", "RestrictSUIDSGID=true"}
 			b.unit(name+".container", cwho, unitText(
 				section{"Unit", append(unit, c.Quadlet.Unit...)},
 				section{"Container", append(k, c.Quadlet.Container...)},

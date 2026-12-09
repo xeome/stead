@@ -152,6 +152,13 @@ Network=forum.network
 PublishPort=127.0.0.1:8080:3000
 PublishPort=0.0.0.0:2222:22
 
+[Service]
+Restart=always
+RestartSec=10
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
 [Install]
 WantedBy=multi-user.target
 `
@@ -210,6 +217,11 @@ func TestImageFiles(t *testing.T) {
 
 		{name: "Pod app becomes a pod unit and member units", image: "db", files: map[string]string{
 			units + "forum.pod": forumPod, units + "forum-app.container": forumApp}},
+		{name: "Pod app without autostart", image: "db",
+			muts: []mutation{replace(forum, "autostart: true", "autostart: false")},
+			path: units + "forum.pod", lines: []string{"[Service]", "Restart=on-failure", "RestartSec=10",
+				"LockPersonality=true", "RestrictRealtime=true", "RestrictSUIDSGID=true"},
+			absent: []string{"Restart=always", "[Install]"}},
 		{name: "Pod on the shared network", image: "db",
 			muts: []mutation{replace(forum, "network: own\n", "")},
 			path: units + "forum.pod", lines: []string{"Network=stead.network"}},
