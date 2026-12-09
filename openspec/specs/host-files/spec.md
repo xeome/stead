@@ -1,7 +1,7 @@
 # host-files Specification
 
 ## Purpose
-Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key, the registry login, the subordinate IDs that apps run in and a boot-time relabel of the host's SSH key. stead writes them into the build context of each image and switches them on by the image's and the host's data.
+Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key, the registry login, the subordinate IDs that apps run in and a boot-time relabel of the host's SSH key. stead writes them into the build context of each image and switches them on by the image's and the host's data. On a host whose `/boot` is on btrfs, a boot that fails its health checks counts the GRUB boot counter down, so a bad image whose boots fail their health checks rolls back.
 
 ## Requirements
 ### Requirement: Updater
@@ -23,6 +23,13 @@ When a boot fails its health checks, the host SHALL add the digest of the booted
 #### Scenario: Red boot is recorded
 - **WHEN** `/var/lib/stead/bad-digests` already lists `sha256:eabb646d…` and a boot of `sha256:6db06b24…` fails its health checks
 - **THEN** the file holds exactly `sha256:eabb646d…` and then `sha256:6db06b24…`, each on one line
+
+### Requirement: Boot counter on btrfs
+When `/boot` is on btrfs and `boot_counter` is above 0, a boot that fails its health checks SHALL lower it by one before greenboot reads it. On any other file system, stead SHALL NOT change `boot_counter`.
+
+#### Scenario: Red boot on a btrfs /boot counts down
+- **WHEN** `/boot` is on btrfs, `grub2-editenv /boot/grub2/grubenv list` shows `boot_counter=3`, and a boot fails its health checks
+- **THEN** `grub2-editenv /boot/grub2/grubenv list` shows `boot_counter=2`
 
 ### Requirement: Alert scripts
 `/usr/libexec/stead/alert <red|warning> <title>` SHALL run each executable in `/usr/lib/stead/alert.d` in name order with both arguments and the text from its own stdin. It SHALL stop a script after 40 seconds, go on when a script fails, and always exit 0. With no script it SHALL only log the alert. A boot that fails its health checks SHALL raise a `red` alert with the last 15 journal lines of `greenboot-healthcheck.service`.

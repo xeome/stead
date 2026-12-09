@@ -29,6 +29,7 @@ const (
 const (
 	updater     = "usr/libexec/stead/update"
 	redRecord   = "usr/lib/greenboot/red.d/50-stead-bad-digest.sh"
+	redCounter  = "usr/lib/greenboot/red.d/40-stead-boot-counter.sh"
 	redAlert    = "usr/lib/greenboot/red.d/60-stead-alert.sh"
 	secrets     = "usr/libexec/stead/secrets"
 	badList     = "var/lib/stead/bad-digests"
@@ -254,6 +255,54 @@ func TestRedBootRecord(t *testing.T) {
 			t.Errorf("bad-digests holds %q, want %q", got, want)
 		}
 	})
+}
+
+func TestBootCounter(t *testing.T) {
+	const stat = `#!/bin/sh
+[ "$*" = "-f -c %T /boot" ] || exit 64
+echo "$FSTYPE"
+`
+	const editenv = `#!/bin/sh
+echo "$*" >>"$OUT/grub2-editenv.log"
+case "$*" in
+"/boot/grub2/grubenv list") printf '%s' "$GRUBENV" ;;
+"/boot/grub2/grubenv set "*) ;;
+*) exit 64 ;;
+esac
+`
+	for _, tc := range []struct {
+		name, fstype, grubenv string
+		want                  []string
+	}{
+		{"Red boot on a btrfs /boot counts down", "btrfs", "env_block=512+1\nboot_counter=3\n", []string{"/boot/grub2/grubenv set boot_counter=2"}},
+		{"btrfs at 1", "btrfs", "boot_counter=1\n", []string{"/boot/grub2/grubenv set boot_counter=0"}},
+		{"ext4", "ext2/ext3", "boot_counter=3\n", nil},
+		{"btrfs at 0", "btrfs", "boot_counter=0\n", nil},
+		{"btrfs at -1", "btrfs", "boot_counter=-1\n", nil},
+		{"btrfs without a counter", "btrfs", "env_block=512+1\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, Settings{})
+			writeFile(t, filepath.Join(h.tmp, "bin/stat"), stat, 0o755)
+			writeFile(t, filepath.Join(h.tmp, "bin/grub2-editenv"), editenv, 0o755)
+			if code := h.run(redCounter, "FSTYPE="+tc.fstype, "GRUBENV="+tc.grubenv); code != 0 {
+				t.Fatalf("red.d counter exits %d, want 0", code)
+			}
+			b, err := os.ReadFile(filepath.Join(h.tmp, "grub2-editenv.log"))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			var writes []string
+			for _, c := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+				if strings.Contains(c, " set ") {
+					writes = append(writes, c)
+				}
+			}
+			if !slices.Equal(writes, tc.want) {
+				t.Errorf("grub2-editenv writes %q, want %q", writes, tc.want)
+			}
+		})
+	}
 }
 
 func TestAlert(t *testing.T) {
@@ -513,6 +562,7 @@ func TestWrite(t *testing.T) {
 		want := map[string]os.FileMode{
 			"etc/subgid": 0o644,
 			"etc/subuid": 0o644,
+			"usr/lib/greenboot/red.d/40-stead-boot-counter.sh":                        0o755,
 			"usr/lib/greenboot/red.d/50-stead-bad-digest.sh":                          0o755,
 			"usr/lib/greenboot/red.d/60-stead-alert.sh":                               0o755,
 			"usr/lib/stead/registry":                                                  0o644,
