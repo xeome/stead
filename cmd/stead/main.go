@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -18,36 +17,25 @@ import (
 	"github.com/xeome/stead/internal/secrets"
 )
 
-// version is set with -ldflags "-X main.version=0.1.0" for a release build.
-var version string
-
-var releaseRe = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-
-// A checkout build records vcs.revision.
-func resolveVersion(ldflags, mainVersion string, settings []debug.BuildSetting) string {
-	if ldflags != "" {
-		return ldflags
-	}
-	for _, s := range settings {
-		if s.Key == "vcs.revision" {
-			return "dev"
-		}
-	}
-	if releaseRe.MatchString(mainVersion) {
-		return mainVersion[1:]
-	}
-	return "dev"
-}
+// A release commit drops
+// "-dev" and is tagged; the next commit moves to the next "-dev".
+// -ldflags "-X main.version=..." overrides it.
+var version = "0.1.0-dev"
 
 // commit is set with -ldflags "-X main.commit=<sha>" for a release build,
 // which has no .git to read and counts as built from a clean tree.
 var commit string
 
-func cliRevision(ldflags string, settings []debug.BuildSetting) (revision string, modified bool) {
+// A build with no VCS settings, such as go install at a tag or the CI action,
+// counts as clean when its version is a release: the version names its source.
+func cliRevision(ldflags, version string, settings []debug.BuildSetting) (revision string, modified bool) {
 	if ldflags != "" {
 		return ldflags, false
 	}
 	revision, modified = "unknown", true
+	if !strings.HasSuffix(version, "-dev") {
+		revision, modified = "v"+version, false
+	}
 	for _, s := range settings {
 		switch s.Key {
 		case "vcs.revision":
@@ -59,22 +47,16 @@ func cliRevision(ldflags string, settings []debug.BuildSetting) (revision string
 	return revision, modified
 }
 
-func cliVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return resolveVersion(version, "", nil)
-	}
-	return resolveVersion(version, info.Main.Version, info.Settings)
-}
-
 func main() {
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: stead check [--fix] [dir] | stead build [image...] | stead push [image [host...]] | stead install <host> | stead secret edit <host> <name> | stead version")
+		fmt.Fprintln(os.Stderr, "usage: stead init [--no-ci] [dir] | stead check [--fix] [dir] | stead build [image...] | stead push [image [host...]] | stead install <host> | stead secret edit <host> <name> | stead version")
 	}
 	flag.Parse()
 	switch flag.Arg(0) {
 	case "version":
-		fmt.Println(cliVersion())
+		fmt.Println(version)
+	case "init":
+		os.Exit(initRepo(flag.Args()[1:]))
 	case "check":
 		os.Exit(check(flag.Args()[1:]))
 	case "build":
@@ -217,8 +199,8 @@ func editSecret(host, name string) int {
 }
 
 func load(src, dir string) (*repo.Repo, bool) {
-	want := cliVersion()
-	if want == "dev" {
+	want := version
+	if strings.HasSuffix(want, "-dev") {
 		fmt.Fprintln(os.Stderr, "stead: dev build, not checking the stead.yml version")
 		want = ""
 	}

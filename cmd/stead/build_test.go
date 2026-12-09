@@ -18,6 +18,7 @@ echo "$*" >>"$OUT/podman.log"
 case $1 in
 image) cat "$OUT/images/$(echo "$3" | tr /: __)" 2>/dev/null || { echo "Error: $3: image not known" >&2; exit 125; }; exit 0 ;;
 push) echo "sha256:$(echo "$5" | sha256sum | cut -c1-64)" >"$3"; exit 0 ;;
+run) cat "$OUT/run" 2>/dev/null; exit 0 ;;
 esac
 [ "$1" = build ] || exit 0
 [ -z "${AFTER:-}" ] || sh -c "$AFTER"

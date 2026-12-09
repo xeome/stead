@@ -57,7 +57,7 @@ func buildImages(names []string, only string) (*repo.Repo, int) {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		settings = info.Settings
 	}
-	l.CLIRevision, l.CLIModified = cliRevision(commit, settings)
+	l.CLIRevision, l.CLIModified = cliRevision(commit, version, settings)
 	code := 0
 	for _, n := range names {
 		if !buildImage(r, n, l, src, dir, only) {

@@ -1,0 +1,28 @@
+name: stead
+description: Check, build and push a stead repo's host images, or scan them for known-exploited vulnerabilities.
+inputs:
+  scan:
+    description: Scan the images of every host for known-exploited vulnerabilities, in place of the build and push.
+    default: "false"
+  username:
+    description: The registry username.
+    default: ${{ github.actor }}
+  password:
+    description: The registry password or token.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    # A stead repo has no go.sum, so there is nothing to cache.
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    # A composite action gets no INPUT_* variables.
+    # exec, because a cancelled run signals only this step's shell, and action.sh must get the signal to stop before the push.
+    - run: 'exec "$GITHUB_ACTION_PATH/scripts/action.sh"'
+      shell: bash
+      env:
+        STEAD_SCAN: ${{ inputs.scan }}
+        STEAD_USERNAME: ${{ inputs.username }}
+        STEAD_PASSWORD: ${{ inputs.password }}

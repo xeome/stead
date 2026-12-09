@@ -56,7 +56,7 @@ A YAML file SHALL hold one document. A second document that holds anything but n
 - **THEN** stead prints `hosts/db1/host.yml:3: more than one document` and exits 1
 
 ### Requirement: Version match
-`stead.yml` `version` SHALL equal the version of the stead CLI exactly, such as `0.1.0`. A release CLI SHALL fail on a mismatch. A CLI built from a checkout reports its version as `dev`, and SHALL print a warning to stderr and skip the version check.
+`stead.yml` `version` SHALL equal the version of the stead CLI exactly, such as `0.1.0`, and a mismatch SHALL fail. A CLI whose version ends in `-dev`, built between releases, SHALL print a warning to stderr and skip the version check.
 
 #### Scenario: Release CLI with the matching version
 - **WHEN** stead 9.9.9 runs `stead check` on a repo whose `stead.yml` has `version: 9.9.9`
@@ -67,19 +67,19 @@ A YAML file SHALL hold one document. A second document that holds anything but n
 - **THEN** stead prints `stead.yml:1: version: 0.1.0 does not match stead 9.9.9` and exits 1
 
 #### Scenario: Dev CLI warns
-- **WHEN** a dev build of stead runs `stead check` on a valid repo
+- **WHEN** stead 0.1.0-dev runs `stead check` on a valid repo whose `stead.yml` has `version: 0.1.0`
 - **THEN** stead prints a warning to stderr, prints nothing to stdout and exits 0
 
 ### Requirement: CLI version
-`stead version` SHALL print the CLI's version: the value set at build time when there is one, otherwise the release version without its leading `v` for a `go install` of a release tag, otherwise `dev`.
+`stead version` SHALL print the version that the stead source states, such as `0.1.0` at the tag `v0.1.0` and `0.1.0-dev` at a commit after the last release, or the value set at build time when there is one. Every way of building stead prints the same version for the same commit. A CLI built with no VCS information whose version has no `-dev` suffix SHALL label its images with `stead.cli.revision` `v<version>` and `stead.cli.modified` `false`.
 
 #### Scenario: Version of a go install of a release
-- **WHEN** stead is built by `go install` at tag `v0.1.0`
-- **THEN** `stead version` prints `0.1.0`
+- **WHEN** stead is built by `go install` at tag `v0.1.0`, which records no VCS information, and builds an image
+- **THEN** `stead version` prints `0.1.0`, and the image has the labels `stead.cli.revision="v0.1.0"` and `stead.cli.modified="false"`
 
 #### Scenario: Version of a checkout build
-- **WHEN** stead is built from a checkout, which records a VCS revision
-- **THEN** `stead version` prints `dev`
+- **WHEN** stead is built from a checkout of a commit after the last release, whose source states `0.1.0-dev`
+- **THEN** `stead version` prints `0.1.0-dev`
 
 ### Requirement: Secret recipients
 Each sops file in `hosts/<host>/secrets/` SHALL be encrypted to exactly the host's `ssh_host_key` and the `editor_keys` of `stead.yml`, read from the file's plaintext sops metadata alone, an SSH key compared without its comment. A missing recipient SHALL fail as `<file>: missing recipient <key>`, an extra one at its line as `<file>:<line>: extra recipient <key>`. The check SHALL run only when the host's `host.yml` and `stead.yml` pass.
