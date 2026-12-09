@@ -39,6 +39,7 @@ func (f Failure) String() string {
 type checker struct {
 	root    string
 	fails   []Failure
+	warns   []Failure
 	appKeys map[string]bool
 }
 
@@ -48,6 +49,7 @@ func (c *checker) fail(rel string, line int, format string, a ...any) {
 
 // Load fills it even when it reports failures.
 type Repo struct {
+	Warnings   []Failure // printed among the failures, but they do not fail the check
 	Images     map[string]*Image
 	Hosts      map[string]*Host
 	EditorKeys []string // stead.yml's editor_keys
@@ -111,7 +113,9 @@ func Load(root, wantVersion string) (*Repo, []Failure) {
 		return &Repo{}, []Failure{{root, 0, "not a folder"}}
 	}
 	c := &checker{root: root}
-	return c.check(wantVersion), c.fails
+	r := c.check(wantVersion)
+	r.Warnings = c.warns
+	return r, c.fails
 }
 
 func Sort(fails []Failure) {

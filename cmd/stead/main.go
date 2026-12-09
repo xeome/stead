@@ -206,7 +206,8 @@ func load(src, dir string) (*repo.Repo, bool) {
 	}
 	r, fails := repo.Load(src, want)
 	fails = append(fails, render.Check(r)...)
-	return r, report(fails, src, dir)
+	report(append(slices.Clone(fails), r.Warnings...), src, dir)
+	return r, len(fails) == 0
 }
 
 func report(fails []repo.Failure, src, dir string) bool {

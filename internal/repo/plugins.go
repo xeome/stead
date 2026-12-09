@@ -281,5 +281,41 @@ func (c *checker) appsListed(img *Image) {
 			_, site := pair(a.node, "caddy")
 			c.fail(a.rel, lineOf(at(site, "allow_from"), a.pluginKeys["caddy"].Line), "caddy: allow_from: image %s has no address set %s", img.Name, a.caddy.AllowFrom)
 		}
+		c.beforeAllowFrom(a)
+	}
+}
+
+// Caddy runs these directives before handle, so before the abort of an
+// outside request, unless they sit inside a handle or route block.
+var beforeHandle = map[string]bool{"redir": true, "forward_auth": true, "basic_auth": true, "basicauth": true, "invoke": true}
+
+func (c *checker) beforeAllowFrom(a *App) {
+	_, site := pair(a.node, "caddy")
+	depth := 0
+	for i, l := range a.caddy.Lines {
+		item := at(site, "lines", i)
+		// ponytail: counts braces, so a { or } inside a quoted string or a heredoc throws the depth off.
+		for j, l := range strings.Split(l, "\n") {
+			f := strings.Fields(l)
+			// Caddy starts a comment only at the start of a token.
+			if k := slices.IndexFunc(f, func(s string) bool { return strings.HasPrefix(s, "#") }); k >= 0 {
+				f = f[:k]
+			}
+			if depth == 0 && len(f) > 0 && beforeHandle[f[0]] {
+				line := lineOf(item, a.pluginKeys["caddy"].Line)
+				// Only a literal block keeps one value line per source line; its text starts below the |.
+				if item != nil && item.Style&yaml.LiteralStyle != 0 {
+					line += 1 + j
+				}
+				w := Failure{filepath.Join(c.root, a.rel), line,
+					fmt.Sprintf("caddy: lines: %s runs before allow_from, so outside requests reach it; put it inside a handle block to keep them out", f[0])}
+				// A layer's app is checked once per image.
+				if !slices.Contains(c.warns, w) {
+					c.warns = append(c.warns, w)
+				}
+			}
+			code := strings.Join(f, " ")
+			depth += strings.Count(code, "{") - strings.Count(code, "}")
+		}
 	}
 }

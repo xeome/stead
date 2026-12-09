@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -684,5 +686,52 @@ func TestCheckRepoPathNotAFolder(t *testing.T) {
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 1 || string(out) != p+": not a folder\n" {
 		t.Errorf("err %v, stdout %q; want exit 1, stdout %q", err, out, p+": not a folder\n")
+	}
+}
+
+func TestCheckWarns(t *testing.T) {
+	const (
+		web = "images/web/image.yml"
+		y   = "images/web/apps/y.yml"
+	)
+	lan := plugin(web, "  caddy:\n    version: 2.10.2\n    address_sets: {lan: [10.0.0.0/8]}\n")
+	site := func(allowFrom string, lines ...string) []mutation {
+		s := "memory: 64M\ncaddy:\n  domain: y.example.com\n" + allowFrom + "  lines:\n"
+		for _, l := range lines {
+			s += "    - " + strconv.Quote(l) + "\n"
+		}
+		return []mutation{lan, replace(y, "memory: 64M\n", s)}
+	}
+	const allow = "  allow_from: lan\n"
+	warn := func(line int, directive string) string {
+		return fmt.Sprintf("images/web/apps/y.yml:%d: caddy: lines: %s runs before allow_from, so outside requests reach it; put it inside a handle block to keep them out", line, directive)
+	}
+	tests := []struct {
+		name string
+		muts []mutation
+		want []string
+	}{
+		{"Directive that runs before allow_from warns", site(allow, "encode gzip", "basic_auth {", "admin $2a$14$x", "}"),
+			[]string{warn(10, "basic_auth")}},
+		{"each directive that runs before allow_from", site(allow, "redir /old /new", "forward_auth auth:9000 {", "uri /verify", "}", "invoke shared", "basicauth {", "admin $2a$14$x", "}"),
+			[]string{warn(9, "redir"), warn(10, "forward_auth"), warn(13, "invoke"), warn(14, "basicauth")}},
+		{"Directive inside a handle block does not warn", site(allow, "header X-Host {host}", "handle /in/* {", "redir /old /new", "}", "route {", "forward_auth auth:9000 {", "uri /verify", "}", "basic_auth {", "admin $2a$14$x", "}", "}"), nil},
+		{"directive in a site without allow_from", site("", "redir /old /new"), nil},
+		{"brace in a comment does not open a block", site(allow, "# was: handle {", "redir /old /new"), []string{warn(10, "redir")}},
+		{"directive in a multi-line item names its own line", []mutation{lan, replace(y, "memory: 64M\n",
+			"memory: 64M\ncaddy:\n  domain: y.example.com\n  allow_from: lan\n  lines:\n    - |\n      encode gzip\n      redir /old /new\n")},
+			[]string{warn(11, "redir")}},
+		{"app of a layer that two images import warns once", []mutation{lan,
+			write("images/db/image.yml", "address: registry.example.com/stead/db\nfedora: 44\nimports:\n  - base\nplugins:\n  caddy:\n    version: 2.10.2\n    address_sets: {lan: [10.0.0.0/8]}\n"),
+			write("layers/base/apps/z.yml", "image: registry.example.com/z:1\nport: 80\nhost_port: 9500\nmemory: 64M\ncaddy:\n  domain: z.example.com\n  allow_from: lan\n  lines: [redir /old /new]\n")},
+			[]string{"layers/base/apps/z.yml:8: caddy: lines: redir runs before allow_from, so outside requests reach it; put it inside a handle block to keep them out"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _, code := run(t, devBin, tt.muts...)
+			if code != 0 || !slices.Equal(got, tt.want) {
+				t.Errorf("exit %d, stdout:\n%s\nwant exit 0, stdout:\n%s", code, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+		})
 	}
 }

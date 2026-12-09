@@ -58,6 +58,17 @@ An app's or a pod's `caddy` SHALL hold `domain` (required), and MAY hold `allow_
 - **WHEN** line 7 of `images/web/apps/y.yml` is `colour: blue` under `caddy`
 - **THEN** stead prints `images/web/apps/y.yml:7: colour: unknown key` and exits 1
 
+### Requirement: Directives that run before allow_from
+Caddy runs `redir`, `forward_auth`, `basic_auth` and `invoke` before the abort of an `allow_from` site, so outside requests reach such a directive at the top level of the site's `lines`. `stead check` SHALL warn of each one at its line, and the warning SHALL NOT fail the check. A directive inside a `handle` or `route` block SHALL NOT warn, because it runs after the abort. `stead check` does not read the per-host snippets, so a directive that an `import` brings into the site does not warn.
+
+#### Scenario: Directive that runs before allow_from warns
+- **WHEN** app `y` of image `web` sets `allow_from: lan`, and line 10 of `images/web/apps/y.yml` is the item `basic_auth {` of its `lines`
+- **THEN** stead prints `images/web/apps/y.yml:10: caddy: lines: basic_auth runs before allow_from, so outside requests reach it; put it inside a handle block to keep them out` and exits 0
+
+#### Scenario: Directive inside a handle block does not warn
+- **WHEN** app `y` of image `web` sets `allow_from: lan`, and its `lines` hold `redir /old /new` inside a `handle /in/*` block
+- **THEN** stead prints nothing and exits 0
+
 ### Requirement: Caddy in the shared image
 When Caddy ships, the shared build SHALL install Fedora's `caddy` package, for its user and its unit, and copy over `/usr/bin/caddy` the binary that `xcaddy build v<version>` makes with each module, in a builder stage before the main `FROM`. The builder stage SHALL start `FROM docker.io/library/caddy:<version>-builder`, pinned to its digest as app images are.
 
