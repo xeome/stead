@@ -15,8 +15,8 @@ jobs:
     steps:
       - run: dnf -y install git tar podman caddy age openssh-clients yq jq
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The workspace is owned by uid 1001 but steps run as root, and checkout's safe.directory is gone after its step, so go build's VCS stamping would fail.
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # The checkout is owned by uid 1001 but steps run as root, and the tests hide git's global and system config (cmd/stead/build_test.go:53), so safe.directory cannot help and go build's VCS stamping fails.
+      - run: chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
