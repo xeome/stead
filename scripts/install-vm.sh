@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual: it takes about six minutes, plus the first download of the 600 MB cloud image.
+# Manual: it takes about twenty minutes, plus the first download of the 600 MB cloud image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -106,10 +106,13 @@ key=$(ssh-keyscan -p "$port" -t ed25519 127.0.0.1 2>/dev/null | grep -v '^#' | c
 [ -n "$key" ] || fail "ssh-keyscan read no ed25519 key"
 
 repo=$tmp/repo
-mkdir -p "$repo"/images/app/{apps,rootfs/etc/containers/registries.conf.d} "$repo"/hosts/h1/secrets
+mkdir -p "$repo"/images/app/{apps,rootfs/etc/containers/registries.conf.d,rootfs/usr/share/vm} "$repo"/hosts/h1/secrets
 printf 'version: 0.1.0\neditor_keys:\n  - %s\n' "$editor" >"$repo/stead.yml"
-printf 'address: %s/stead/app\nfedora: 44\n' "$reg" >"$repo/images/app/image.yml"
-printf 'image: %s/app:1\nmemory: 64M\n' "$reg" >"$repo/images/app/apps/web.yml"
+printf 'address: %s/stead/app\nfedora: 44\nplugins:\n  caddy: {version: 2.10.2}\n' "$reg" >"$repo/images/app/image.yml"
+# The app is a registry, which answers 200 on / at port 5000. The site address
+# has no host name, so a request by IP matches it and Caddy asks for no certificate.
+printf 'image: %s/app:1\nmemory: 64M\nport: 5000\nhost_port: 5000\ncaddy: {domain: ":8080"}\n' "$reg" >"$repo/images/app/apps/web.yml"
+echo v1 >"$repo/images/app/rootfs/usr/share/vm/version"
 cp "$tmp/registries.conf" "$repo/images/app/rootfs/etc/containers/registries.conf.d/99-vm.conf"
 printf 'image: app\nhostname: h1.example.com\nssh_host_key: %s\n' "$key" >"$repo/hosts/h1/host.yml"
 printf 'REGISTRY_USER=vm\nREGISTRY_TOKEN=vmpass\n' >"$tmp/registry.env"
@@ -181,23 +184,117 @@ grep -q 'Installation complete' "$tmp/install.log" || {
 
 sleep 10 # until the old system stops answering
 up root
-green=
-for _ in $(seq 60); do
-	if grep -qx 'boot_success=1' <<<"$("${vm[@]}" root@127.0.0.1 grub2-editenv list)"; then
-		green=1
-		break
-	fi
-	sleep 5
-done
-[ -n "$green" ] || fail "the first boot is not green: $("${vm[@]}" root@127.0.0.1 'journalctl -b -u greenboot-healthcheck --no-pager | tail -n 20')"
-[ "$("${vm[@]}" root@127.0.0.1 'journalctl --list-boots -q | wc -l')" = 1 ] || fail "the host booted more than once"
+h1() {
+	"${vm[@]}" root@127.0.0.1 "$@"
+}
+# greenboot-healthcheck.service is a oneshot that stays active after it exits,
+# so its state is this boot's verdict: active only after the boot check passed.
+# boot_success in grubenv is not:
+# GRUB cannot clear it on a btrfs /boot, so the last green boot's 1 stays. This
+# poll and the ones below take a failed ssh as "not yet", because sshd refuses
+# logins during a reboot.
+green() {
+	local deadline=$((SECONDS + 300))
+	until [ "$(h1 systemctl is-active greenboot-healthcheck.service 2>/dev/null)" = active ]; do
+		[ $SECONDS -lt $deadline ] || fail "$1: $(h1 'journalctl -b -u greenboot-healthcheck --no-pager | tail -n 20' 2>&1)"
+		sleep 5
+	done
+}
+green "the first boot is not green"
+[ "$(h1 'journalctl --list-boots -q | wc -l')" = 1 ] || fail "the host booted more than once"
 echo "install-vm: green $((SECONDS - start)) s after the VM booted"
 
 [ "$(ssh-keyscan -p "$port" -t ed25519 127.0.0.1 2>/dev/null | grep -v '^#' | cut -d' ' -f2-)" = "$key" ] || fail "the host's ed25519 key is not ssh_host_key"
-"${vm[@]}" root@127.0.0.1 "grep -qF '$reg' /run/ostree/auth.json" || fail "stead-secrets wrote no registry login to /run/ostree/auth.json"
+h1 "grep -qF '$reg' /run/ostree/auth.json" || fail "stead-secrets wrote no registry login to /run/ostree/auth.json"
 # bootc 1.17.1 lists the images in its own storage, the bound ones too, as type "unified".
-images=$("${vm[@]}" root@127.0.0.1 'bootc image list --type host --format json' || true)
+images=$(h1 'bootc image list --type host --format json' || true)
 grep -qF "\"image\": \"$reg/app@$(<"$tmp/app.digest")\"" <<<"$images" || fail "the bound image $reg/app@$(<"$tmp/app.digest") is not in bootc's storage: $images"
-mounts=$("${vm[@]}" root@127.0.0.1 'grep " /boot " /proc/self/mountinfo' || true)
+mounts=$(h1 'grep " /boot " /proc/self/mountinfo' || true)
 ! grep -q autofs <<<"$mounts" || fail "/boot is an automount: $mounts"
-echo "install-vm: passed"
+
+[ "$(h1 systemctl is-active caddy.service)" = active ] || fail "caddy.service is not active"
+h1 "grep -q '^units=.*caddy\.service' /usr/lib/greenboot/check/required.d/50-stead-apps.sh" || fail "the boot check does not require caddy.service"
+# Caddy answers a request that
+# matches no site itself, with an empty 200.
+reply=$(h1 curl -fsS -D - -o /dev/null http://127.0.0.1:8080/) || fail "nothing answers on port 8080"
+grep -qi '^via: .*caddy' <<<"$reply" || fail "the answer on port 8080 did not come through Caddy: $reply"
+echo "install-vm: ok, Caddy proxies port 8080 to the app"
+
+# release <name> commits the repo and pushes the commit to origin, because
+# stead push takes only an image built from origin's tip.
+release() {
+	local out code=0
+	(cd "$repo" && git add -A && git commit -q -m "$1" && git push -q origin main &&
+		"$tmp/stead" build >/dev/null && "$tmp/stead" push app h1) >"$tmp/pushed" 2>"$tmp/log" || code=$?
+	sed -n 's/^--> \([0-9a-f]\{12\}\)$/\1/p' "$tmp/log" >>"$made"
+	if [ $code -ne 0 ]; then
+		tail -n 40 "$tmp/log" >&2
+		fail "the build or the push of $1 failed"
+	fi
+	out=$(sed -n 's/^h1 //p' "$tmp/pushed")
+	[ -n "$out" ] || fail "stead push printed no digest for h1: $(cat "$tmp/pushed")"
+	echo "$out"
+}
+# The updater reboots the host, so a start that waits would end with the ssh
+# session and stop this script.
+update() {
+	local id boot deadline=$((SECONDS + 600))
+	boot=$(h1 cat /proc/sys/kernel/random/boot_id) || fail "cannot read the host's boot ID before the update to $1"
+	h1 systemctl start --no-block stead-update.service || fail "cannot start stead-update.service for the update to $1"
+	until id=$(h1 cat /proc/sys/kernel/random/boot_id 2>/dev/null) && [ -n "$id" ] && [ "$id" != "$boot" ]; do
+		[ $SECONDS -lt $deadline ] || fail "the updater did not reboot the host into $1: $(h1 'journalctl -b -u stead-update --no-pager | tail -n 20' 2>&1)"
+		sleep 2
+	done
+}
+digest() {
+	h1 bash -s "$1" <<-'EOF'
+		bootc status --format=json | python3 -c '
+		import json, sys
+		d = json.load(sys.stdin)["status"][sys.argv[1]]
+		print(d["image"]["imageDigest"] if d and d.get("image") else "")' "$1"
+	EOF
+}
+
+echo v2 >"$repo/images/app/rootfs/usr/share/vm/version"
+v2=$(release v2)
+update v2
+green "the boot of v2 is not green"
+booted=$(digest booted)
+[ "$booted" = "$v2" ] || fail "the host booted $booted after the update, not $v2"
+[ "$(h1 cat /usr/share/vm/version)" = v2 ] || fail "/usr/share/vm/version does not read v2 after the update"
+echo "install-vm: ok, updated to $v2"
+
+# greenboot 0.16.6 boots a red image four times, then rolls back, so the limit
+# is 12 minutes. The host already holds app:1, so v3 brings no new app image.
+printf 'image: %s/app:1\nmemory: 64M\nquadlet:\n  Container: ["Exec=/bin/false"]\n' "$reg" >"$repo/images/app/apps/bad.yml"
+v3=$(release v3)
+update v3
+# A counter that counts down never reads 3: the first red boot sets it to 3 and
+# the next one reads 2. On a host whose /boot is on btrfs it stayed at 3, and
+# greenboot rebooted the red image until the limit.
+stuck() {
+	fail "greenboot never counted the boot counter down: $(h1 'journalctl --no-pager | grep -i greenboot | tail -n 40' 2>&1)"
+}
+deadline=$((SECONDS + 720))
+until booted=$(digest booted 2>/dev/null) && [ "$booted" = "$v2" ] && h1 grep -qxF -- "$v3" /var/lib/stead/bad-digests 2>/dev/null; do
+	[ $SECONDS -lt $deadline ] || fail "the host did not roll back from $v3 to $v2 and list $v3 in bad-digests: $(h1 'cat /var/lib/stead/bad-digests; journalctl --no-pager | grep -i greenboot | tail -n 40' 2>&1)"
+	n=$(h1 "journalctl --no-pager | grep -cF 'Boot counter is 3, rebooting'" 2>/dev/null) || n=0
+	[ "${n:-0}" -lt 2 ] || stuck
+	sleep 5
+done
+rollback=$(digest rollback)
+[ "$rollback" = "$v3" ] || fail "bootc's rollback image is $rollback, not $v3"
+h1 "journalctl --no-pager | grep -qF 'Boot counter exhausted and next-deployment-id is set - initiating rollback'" || fail "the journal does not show that greenboot started the rollback"
+h1 "journalctl --no-pager | grep -qF 'Boot counter is 2, rebooting to try again'" || stuck
+echo "install-vm: ok, greenboot rolled $v3 back to $v2"
+
+# The registry still holds v3 for h1, so the updater downloads it again and
+# must refuse it. Nothing reboots, so this start waits.
+h1 systemctl start stead-update.service || fail "stead-update.service did not run to its end"
+[ "$(h1 systemctl show -p Result --value stead-update.service)" = success ] || fail "stead-update.service did not end with success"
+h1 "journalctl -b -u stead-update.service --no-pager | grep -qF 'stead-update: $v3 failed its health checks on this host before, not applying it'" ||
+	fail "the updater did not refuse $v3: $(h1 'journalctl -b -u stead-update --no-pager | tail -n 20' 2>&1)"
+staged=$(digest staged)
+[ -z "$staged" ] || fail "the updater left $staged staged"
+echo "install-vm: ok, the updater skips $v3"
+echo "install-vm: passed $((SECONDS - start)) s after the VM booted"
