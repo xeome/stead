@@ -16,6 +16,7 @@ import (
 )
 
 const fakePodman = `#!/bin/sh
+[ "$1" != version ] || { echo "${PODMAN_VERSION:-5.1.0-dev}"; exit 0; }
 echo "$*" >>"$OUT/podman.log"
 case $1 in
 image) cat "$OUT/images/$(echo "$3" | tr /: __)" 2>/dev/null || { echo "Error: $3: image not known" >&2; exit 125; }; exit 0 ;;
@@ -313,6 +314,15 @@ func TestBuild(t *testing.T) {
 		if b.code != 1 || n != 1 || b.podman != nil {
 			t.Errorf("exit %d, %d stderr lines name skopeo, podman ran %q; want exit 1, one line and no podman command\n%s",
 				b.code, n, b.podman, strings.Join(b.stderr, "\n"))
+		}
+	})
+
+	t.Run("podman older than 5.1.0", func(t *testing.T) {
+		b := runBuild(t, devBin, nil, []string{"PODMAN_VERSION=5.0.3"})
+		want := "stead: podman 5.0.3 is too old; stead needs podman 5.1.0 or newer"
+		if b.code != 1 || !slices.Contains(b.stderr, want) || b.podman != nil {
+			t.Errorf("exit %d, podman ran %q; want exit 1, the stderr line %q and no other podman command\n%s",
+				b.code, b.podman, want, strings.Join(b.stderr, "\n"))
 		}
 	})
 

@@ -41,6 +41,13 @@ stead SHALL pin every app image to the digest that `skopeo inspect --no-tags --f
 - **WHEN** the user runs `stead build` and `PATH` holds no `skopeo`
 - **THEN** stead prints one line to stderr that names `skopeo`, runs no podman command and exits 1
 
+### Requirement: Podman version
+After the checks of `stead check` and the `skopeo` lookup, before any other podman command, `stead build` SHALL run `podman version --format {{.Client.Version}}`. When that version, less a suffix such as `-dev`, is older than 5.1.0, stead SHALL print `stead: podman <version> is too old; stead needs podman 5.1.0 or newer` to stderr, run no other podman command and exit 1. Older podman blanks every shell variable that is not an `ARG` or `ENV` in an unquoted `RUN <<EOF`, or cannot parse heredocs.
+
+#### Scenario: podman older than 5.1.0
+- **WHEN** the user runs `stead build` and `podman version` prints `5.0.3`
+- **THEN** stead prints `stead: podman 5.0.3 is too old; stead needs podman 5.1.0 or newer` to stderr, runs no other podman command and exits 1
+
 ### Requirement: Packages of the shared image
 The shared image SHALL hold greenboot from Fedora's packages, without `greenboot-default-health-checks`, and sops 3.13.3 as `/usr/bin/sops`. The build SHALL download sops from its release for the architecture of the build machine, amd64 or arm64. It SHALL fail when the sha256 of the download is not the one of that release, and on any other architecture.
 

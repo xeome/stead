@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/xeome/stead/internal/build"
@@ -52,6 +53,17 @@ func buildImages(names []string, only string) (*repo.Repo, int) {
 		fmt.Fprintln(os.Stderr, "stead: skopeo is not on PATH, and stead build pins the app images with it")
 		return nil, 1
 	}
+	cmd := exec.Command("podman", "version", "--format", "{{.Client.Version}}")
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "stead: podman version:", err)
+		return nil, 1
+	}
+	if v := strings.TrimSpace(string(out)); podmanTooOld(v) {
+		fmt.Fprintf(os.Stderr, "stead: podman %s is too old; stead needs podman 5.1.0 or newer\n", v)
+		return nil, 1
+	}
 	l := build.Labels{Revision: revision}
 	var settings []debug.BuildSetting
 	if info, ok := debug.ReadBuildInfo(); ok {
@@ -65,6 +77,16 @@ func buildImages(names []string, only string) (*repo.Repo, int) {
 		}
 	}
 	return r, code
+}
+
+// podmanTooOld reports a podman before 5.1.0, whose heredoc parser blanks every shell variable that is not an ARG or ENV in an unquoted RUN <<EOF.
+func podmanTooOld(v string) bool {
+	v, _, _ = strings.Cut(v, "-")
+	var n [3]int
+	for i, f := range strings.SplitN(v, ".", 3) {
+		n[i], _ = strconv.Atoi(f)
+	}
+	return slices.Compare(n[:], []int{5, 1, 0}) < 0
 }
 
 func source(dir string) (src, revision string, err error) {
