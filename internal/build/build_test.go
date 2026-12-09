@@ -507,7 +507,7 @@ func TestPluginCheckOfAppService(t *testing.T) {
 }
 
 func TestSharedChecks(t *testing.T) {
-	const loading = `echo "quadlet-generator[7]: Loading source unit file /usr/share/containers/systemd/y.container" >&2; echo "---y.service---"`
+	const loading = `echo "quadlet-generator[7]: Loading source unit file /usr/share/containers/systemd/y.container" >&2; echo "quadlet-generator[7]: Loading source drop-in file /usr/share/containers/systemd/y.container.d/50.conf" >&2; echo "---y.service---"`
 	withMask := []mutation{write(baseUnit+"hello.service", install), link(baseUnit+"boot.automount", "/dev/null")}
 	tests := []struct {
 		name  string

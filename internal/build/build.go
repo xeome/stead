@@ -53,10 +53,11 @@ var packages = []string{
 
 const tmpfs = "--mount=type=tmpfs,target=/tmp --mount=type=tmpfs,target=/run "
 
-// quadlet exits 0 on a warning, and says "Loading source unit file" of every unit.
+// quadlet exits 0 on a warning, and says "Loading source unit file" of every unit
+// and "Loading source drop-in file" of every drop-in.
 var quadletCheck = []string{
 	`if ! out=$(/usr/libexec/podman/quadlet -dryrun 2>&1 >/dev/null); then printf '%s\n' "$out" >&2; exit 1; fi`,
-	`out=$(printf '%s\n' "$out" | grep -v 'Loading source unit file' || true)`,
+	`out=$(printf '%s\n' "$out" | grep -v -e 'Loading source unit file' -e 'Loading source drop-in file' || true)`,
 	`if [ -n "$out" ]; then printf '%s\n' "$out" >&2; exit 1; fi`,
 }
 
