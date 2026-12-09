@@ -56,7 +56,11 @@ func TestVersion(t *testing.T) {
 	})
 
 	t.Run("Version of a checkout build", func(t *testing.T) {
-		out, err := exec.Command(devBin, "version").Output()
+		bin := filepath.Join(t.TempDir(), "stead")
+		if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+			t.Fatalf("go build: %v\n%s", err, out)
+		}
+		out, err := exec.Command(bin, "version").Output()
 		if err != nil || string(out) != version+"\n" || !strings.Contains(version, ".") {
 			t.Errorf("stead version: %q, %v; want %q", out, err, version)
 		}

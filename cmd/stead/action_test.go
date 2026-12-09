@@ -36,13 +36,17 @@ func readFile(t *testing.T, p string) string {
 	return string(b)
 }
 
+// pinned matches the repo's pin to the stead that action.sh builds, so stead check
+// passes the pin and each case fails, if at all, for its own reason.
+var pinned = replace("stead.yml", "version: 0.1.0", "version: "+strings.TrimSuffix(version, "-dev"))
+
 func copyValid(t *testing.T, muts ...mutation) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/valid")); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range muts {
+	for _, m := range append([]mutation{pinned}, muts...) {
 		m(t, dir)
 	}
 	return dir
@@ -70,9 +74,12 @@ func (b built) lines(t *testing.T, name string) []string {
 
 func TestAction(t *testing.T) {
 	login := []string{"login", "--username", "u", "--password-stdin", "registry.example.com"}
+	pushRepo := func(t *testing.T, muts ...mutation) built {
+		return pushSetup(t, "", append([]mutation{pinned}, muts...)...)
+	}
 
 	t.Run("Push after a failed host build", func(t *testing.T) {
-		b := runAction(t, pushSetup(t, ""), "STEAD_SCAN=false", "FAIL=:web1")
+		b := runAction(t, pushRepo(t), "STEAD_SCAN=false", "FAIL=:web1")
 		pushed := slices.Collect(func(yield func(string) bool) {
 			for _, p := range b.pushes() {
 				if !yield(p[len(p)-1]) {
@@ -89,14 +96,14 @@ func TestAction(t *testing.T) {
 	})
 
 	t.Run("scan value other than true or false", func(t *testing.T) {
-		b := runAction(t, pushSetup(t, ""), "STEAD_SCAN=yes")
+		b := runAction(t, pushRepo(t), "STEAD_SCAN=yes")
 		if b.code == 0 || b.podman != nil {
 			t.Errorf("exit %d, podman calls %q; want a non-zero exit and no podman call", b.code, b.podman)
 		}
 	})
 
 	t.Run("failing check stops the build and the push", func(t *testing.T) {
-		b := runAction(t, pushSetup(t, "", write("hosts/db1/host.yml", "image: db\n")), "STEAD_SCAN=false")
+		b := runAction(t, pushRepo(t, write("hosts/db1/host.yml", "image: db\n")), "STEAD_SCAN=false")
 		if b.code == 0 || slices.ContainsFunc(b.podman, func(c []string) bool { return c[0] == "build" || c[0] == "push" }) {
 			t.Errorf("exit %d, podman calls %q; want a non-zero exit and no build or push", b.code, b.podman)
 		}

@@ -49,7 +49,8 @@ repo=$tmp/repo
 units=usr/lib/systemd/system
 mkdir -p "$repo"/layers/base/rootfs/{etc,$units} "$repo"/images/app/{apps,rootfs/etc/systemd/system/web.service.d,rootfs/$units} \
 	"$repo"/hosts/one/rootfs/{usr/share/private,etc/systemd/system,etc/stead/caddy} "$repo"/hosts/two
-echo "version: 0.1.0" >"$repo/stead.yml"
+v=$("$tmp/stead" version)
+echo "version: ${v%-dev}" >"$repo/stead.yml"
 echo "local.conf" >"$repo/.gitignore"
 caddy_module=github.com/mholt/caddy-ratelimit
 printf 'address: %s/stead/app\nfedora: 44\nregistry: public\nimports:\n  - base\nplugins:\n  caddy: {version: 2.10.2, modules: [%s@v0.1.0]}\n' "$addr" "$caddy_module" >"$repo/images/app/image.yml"

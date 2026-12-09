@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-var devBin, devVerBin, relBin string
+var devBin, relBin string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "stead-test")
@@ -21,10 +21,8 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	devBin, relBin = filepath.Join(dir, "stead-dev"), filepath.Join(dir, "stead-rel")
-	devVerBin = filepath.Join(dir, "stead-devver")
 	for _, args := range [][]string{
-		{"build", "-o", devBin, "."},
-		{"build", "-ldflags", "-X main.version=0.1.0-dev", "-o", devVerBin, "."},
+		{"build", "-ldflags", "-X main.version=" + strings.TrimSuffix(version, "-dev") + "-dev", "-o", devBin, "."},
 		{"build", "-ldflags", "-X main.version=9.9.9 -X main.commit=abc123", "-o", relBin, "."},
 	} {
 		if out, err := exec.Command("go", args...).CombinedOutput(); err != nil {
@@ -656,7 +654,7 @@ func TestCheckVersion(t *testing.T) {
 			[]mutation{replace("stead.yml", "version: 0.1.0", "version: 9.9.9")}, nil, 0, false},
 		{"Release CLI with another version", relBin, []mutation{write("stead.yml", "version: 0.1.0\neditor_keys: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]\n")},
 			[]string{"stead.yml:1: version: 0.1.0 does not match stead 9.9.9"}, 1, false},
-		{"Dev CLI warns", devVerBin, nil, nil, 0, true},
+		{"Dev CLI warns", devBin, nil, nil, 0, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
