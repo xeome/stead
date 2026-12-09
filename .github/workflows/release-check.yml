@@ -1,0 +1,38 @@
+name: Release check
+
+# Path filters are not evaluated for tag pushes, so push lists branches.
+on:
+  push:
+    branches: ["**"]
+    paths: &paths
+      - .goreleaser.yaml
+      - .github/workflows/release.yml
+      - .github/workflows/release-check.yml
+      - go.mod
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean
+      - name: Snapshot holds both archives, checksums and the source version
+        run: |
+          ls dist/stead_*_linux_amd64.tar.gz dist/stead_*_linux_arm64.tar.gz dist/checksums.txt
+          src=$(go run ./cmd/stead version)
+          bin=$(dist/stead_linux_amd64_v1/stead version)
+          if [ "$bin" != "$src" ]; then
+            echo "::error::snapshot binary prints $bin, source states $src"
+            exit 1
+          fi

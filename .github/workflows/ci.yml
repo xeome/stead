@@ -1,8 +1,11 @@
 name: CI
 
 on:
+  # A bare push also fires on tags, where release.yml runs this workflow.
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

@@ -1,0 +1,33 @@
+version: 2
+
+project_name: stead
+
+builds:
+  - main: ./cmd/stead
+    binary: stead
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux]
+    goarch: [amd64, arm64]
+    # Replaces goreleaser's default ldflags, which would set main.version: the binary prints the source's version.
+    ldflags:
+      - -s -w {{ if not .IsSnapshot }}-X main.commit={{ .FullCommit }}{{ end }}
+
+archives:
+  - formats: [tar.gz]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  filters:
+    exclude:
+      - "^Release v"
+      - "^Start .*-dev$"
+
+release:
+  prerelease: auto
