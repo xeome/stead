@@ -53,7 +53,7 @@ v=$("$tmp/stead" version | head -n 1)
 echo "version: ${v%-dev}" >"$repo/stead.yml"
 echo "local.conf" >"$repo/.gitignore"
 caddy_module=github.com/mholt/caddy-ratelimit
-printf 'address: %s/stead/app\nfedora: 44\nregistry: public\nimports:\n  - base\nplugins:\n  caddy: {version: 2.10.2, modules: [%s@v0.1.0]}\n' "$addr" "$caddy_module" >"$repo/images/app/image.yml"
+printf 'address: %s/stead/app\nfedora: 44\npublic: true\nimports:\n  - base\nplugins:\n  caddy: {version: 2.10.2, modules: [%s@v0.1.0]}\n' "$addr" "$caddy_module" >"$repo/images/app/image.yml"
 printf 'image: %s\nmemory: 64M\nport: 5000\nhost_port: 8000\ncaddy: {domain: app.example.com}\n' "$app" >"$repo/images/app/apps/web.yml"
 printf 'one-snippet.example.com {\n\trespond "one"\n}\n' >"$repo/hosts/one/rootfs/etc/stead/caddy/one.caddy"
 echo "Smoke." >"$repo/images/app/rootfs/etc/issue"

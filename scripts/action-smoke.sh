@@ -59,8 +59,8 @@ repo=$tmp/repo
 mkdir -p "$repo"/layers/base/rootfs/etc "$repo"/images/{app/apps,other} "$repo"/hosts/one "$repo"/hosts/two/rootfs/etc/systemd/system
 echo "version: 0.1.0" >"$repo/stead.yml"
 echo "Smoke." >"$repo/layers/base/rootfs/etc/motd"
-printf 'address: %s/stead/app\nfedora: 44\nregistry: public\nimports:\n  - base\n' "$addr" >"$repo/images/app/image.yml"
-printf 'address: %s/stead/other\nfedora: 44\nregistry: public\nimports:\n  - base\n' "$addr" >"$repo/images/other/image.yml"
+printf 'address: %s/stead/app\nfedora: 44\npublic: true\nimports:\n  - base\n' "$addr" >"$repo/images/app/image.yml"
+printf 'address: %s/stead/other\nfedora: 44\npublic: true\nimports:\n  - base\n' "$addr" >"$repo/images/other/image.yml"
 printf 'image: %s\nmemory: 64M\nport: 5000\nhost_port: 8000\n' "$app" >"$repo/images/app/apps/web.yml"
 printf 'image: app\nhostname: one.example.com\ntest_host: true\n' >"$repo/hosts/one/host.yml"
 printf 'image: app\nhostname: two.example.com\n' >"$repo/hosts/two/host.yml"

@@ -5,7 +5,7 @@ images/<name>/image.yml defines one shared host image: where it is pushed, its F
 
 ## Requirements
 ### Requirement: image.yml keys
-`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings; Caddy's settings are checked as the caddy spec states, and a local plugin's settings are read only by its templates), `registry` (optional) and `network` (optional).
+`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings; Caddy's settings are checked as the caddy spec states, and a local plugin's settings are read only by its templates), `public` (optional true or false) and `network` (optional).
 
 #### Scenario: image.yml without fedora
 - **WHEN** `images/db/image.yml` holds only `address: registry.example.com/stead/db`
@@ -55,12 +55,12 @@ Each `imports` entry SHALL name a folder under `layers/`.
 - **WHEN** line 6 of `images/web/image.yml` is the `imports` entry `nope` and there is no `layers/nope/`
 - **THEN** stead prints `images/web/image.yml:6: imports: no layer named nope` and exits 1
 
-### Requirement: Registry value
-`registry` SHALL be `public` when set.
+### Requirement: Public is true or false
+`public` SHALL be `true` or `false` when set. `public: true` says the registry serves the image without a login.
 
-#### Scenario: Registry other than public
-- **WHEN** line 9 of `images/web/image.yml` is `registry: private`
-- **THEN** stead prints `images/web/image.yml:9: registry: must be public, not private` and exits 1
+#### Scenario: public is not true or false
+- **WHEN** line 9 of `images/web/image.yml` is `public: maybe`
+- **THEN** stead prints `images/web/image.yml:9: public: want true or false, got "maybe"` and exits 1
 
 ### Requirement: Network is a subnet
 `network` SHALL be an IP subnet in CIDR form with no host bits set, such as `10.89.0.0/24`.

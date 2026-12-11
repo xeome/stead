@@ -6,5 +6,5 @@ imports:
   - base
 plugins:
   ntfy: {topic: example}
-registry: public
+public: true
 network: 10.89.0.0/24

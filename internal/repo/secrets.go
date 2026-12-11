@@ -169,7 +169,7 @@ func (c *checker) hostSecrets(h *Host, img *Image, rel string) {
 	}
 	s := have["registry.env.sops"]
 	if s == nil {
-		c.fail(rel, 0, "secrets/registry.env.sops: missing, because image %s does not set registry: public", img.Name)
+		c.fail(rel, 0, "secrets/registry.env.sops: missing, because image %s does not set public: true", img.Name)
 		return
 	}
 	for _, k := range []string{"REGISTRY_USER", "REGISTRY_TOKEN"} {

@@ -334,8 +334,8 @@ func TestCheck(t *testing.T) {
 			[]string{"images/web/image.yml:4: data_root: not an absolute path: var/lib/appdata"}},
 		{"Import of a missing layer", []mutation{replace(web, "  - base\n", "  - nope\n")},
 			[]string{"images/web/image.yml:6: imports: no layer named nope"}},
-		{"Registry other than public", []mutation{replace(web, "registry: public", "registry: private")},
-			[]string{"images/web/image.yml:9: registry: must be public, not private"}},
+		{"public is not true or false", []mutation{replace(web, "public: true", "public: maybe")},
+			[]string{`images/web/image.yml:9: public: want true or false, got "maybe"`}},
 		{"Network that is not a subnet", []mutation{replace(web, "10.89.0.0/24", "10.89.0.1/24")},
 			[]string{"images/web/image.yml:10: network: not a subnet: 10.89.0.1/24"}},
 
@@ -408,13 +408,13 @@ func TestCheck(t *testing.T) {
 		{"Pod secret missing on a host", []mutation{remove("hosts/db1/secrets/forum.env.sops")},
 			[]string{"hosts/db1/host.yml: secrets/forum.env.sops: missing, app forum lists secret forum"}},
 		{"Private registry without its login", []mutation{remove("hosts/db1/secrets/registry.env.sops")},
-			[]string{"hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set registry: public"}},
+			[]string{"hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set public: true"}},
 		{"Registry login without REGISTRY_TOKEN", []mutation{replace("hosts/db1/secrets/registry.env.sops", "REGISTRY_TOKEN=", "REGISTRY_TOKN=")},
 			[]string{"hosts/db1/host.yml: secrets/registry.env.sops: REGISTRY_TOKEN: missing"}},
 		{"A host missing a secret is not rendered", []mutation{
 			remove("hosts/db1/secrets/registry.env.sops"),
 			write("hosts/db1/rootfs/usr/lib/stead/registry", "other.example.com\n"),
-		}, []string{"hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set registry: public"}},
+		}, []string{"hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set public: true"}},
 
 		// app-format
 		{"App without image", []mutation{replace("images/web/apps/y.yml", "image: registry.example.com/y:1\n", "")},

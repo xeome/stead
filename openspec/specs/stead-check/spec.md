@@ -182,14 +182,14 @@ For a host that passes its checks, on an image that passes, `hosts/<host>/secret
 - **THEN** stead prints `hosts/web1-test/host.yml: secrets/site.env.sops: missing, app site lists secret site` and exits 1
 
 ### Requirement: Registry login present
-For a host that passes its checks, on an image that passes and does not set `registry: public`, `hosts/<host>/secrets/` SHALL hold `registry.env.sops` with the keys `REGISTRY_USER` and `REGISTRY_TOKEN`, because the secrets unit fails the boot without them. A missing file SHALL fail as `hosts/<host>/host.yml: secrets/registry.env.sops: missing, because image <image> does not set registry: public`, and a missing key as `hosts/<host>/host.yml: secrets/registry.env.sops: <key>: missing`.
+For a host that passes its checks, on an image that passes and does not set `public: true`, `hosts/<host>/secrets/` SHALL hold `registry.env.sops` with the keys `REGISTRY_USER` and `REGISTRY_TOKEN`, because the secrets unit fails the boot without them. A missing file SHALL fail as `hosts/<host>/host.yml: secrets/registry.env.sops: missing, because image <image> does not set public: true`, and a missing key as `hosts/<host>/host.yml: secrets/registry.env.sops: <key>: missing`.
 
 #### Scenario: Private registry without its login
-- **WHEN** image `db` does not set `registry: public` and its host `db1` has no `secrets/registry.env.sops`
-- **THEN** stead prints `hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set registry: public` and exits 1
+- **WHEN** image `db` does not set `public: true` and its host `db1` has no `secrets/registry.env.sops`
+- **THEN** stead prints `hosts/db1/host.yml: secrets/registry.env.sops: missing, because image db does not set public: true` and exits 1
 
 #### Scenario: Registry login without REGISTRY_TOKEN
-- **WHEN** image `db` does not set `registry: public` and `hosts/db1/secrets/registry.env.sops` holds no `REGISTRY_TOKEN` key
+- **WHEN** image `db` does not set `public: true` and `hosts/db1/secrets/registry.env.sops` holds no `REGISTRY_TOKEN` key
 - **THEN** stead prints `hosts/db1/host.yml: secrets/registry.env.sops: REGISTRY_TOKEN: missing` and exits 1
 
 ### Requirement: Fix sops config

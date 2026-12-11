@@ -20,14 +20,14 @@
 - **THEN** stead builds and pushes `web1-test` and prints the steps
 
 ### Requirement: Printed install steps
-After the push, stead SHALL print numbered steps to run as root on the machine: `podman login --authfile /etc/ostree/auth.json <registry>` unless `image.yml` sets `registry: public`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of the machine's SSH host key into the new system; one reboot; the checks after it. It SHALL print no private key.
+After the push, stead SHALL print numbered steps to run as root on the machine: `podman login --authfile /etc/ostree/auth.json <registry>` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of the machine's SSH host key into the new system; one reboot; the checks after it. It SHALL print no private key.
 
 #### Scenario: Install steps for a private registry
-- **WHEN** `images/db/image.yml` has `address: registry.example.com/stead/db` and no `registry`, and the user runs `stead install db1`
+- **WHEN** `images/db/image.yml` has `address: registry.example.com/stead/db` and does not set `public: true`, and the user runs `stead install db1`
 - **THEN** the steps start with `podman login --authfile /etc/ostree/auth.json registry.example.com`, and the install runs `podman run --rm --authfile /etc/ostree/auth.json --privileged …`
 
 #### Scenario: Install steps for a public registry
-- **WHEN** `images/web/image.yml` sets `registry: public`, and the user runs `stead install web1`
+- **WHEN** `images/web/image.yml` sets `public: true`, and the user runs `stead install web1`
 - **THEN** the steps hold no `podman login` and no `--authfile`
 
 #### Scenario: Install on a machine with another SSH host key

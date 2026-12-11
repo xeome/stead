@@ -460,7 +460,7 @@ func TestSharedUnits(t *testing.T) {
 
 	t.Run("a data root with a dot", func(t *testing.T) {
 		_, _, semanage := switches(t, shared(t, "web", clean, write("images/web/image.yml",
-			"address: registry.example.com/stead/web\nfedora: 44\ndata_root: /var/lib/app.data\nimports:\n  - base\nplugins:\n  ntfy: {topic: example}\nregistry: public\n")))
+			"address: registry.example.com/stead/web\nfedora: 44\ndata_root: /var/lib/app.data\nimports:\n  - base\nplugins:\n  ntfy: {topic: example}\npublic: true\n")))
 		if got, want := semanage[len(semanage)-1], `/var/lib/app\.data(/.*)?`; got != want {
 			t.Errorf("semanage labels %q, want %q", got, want)
 		}
