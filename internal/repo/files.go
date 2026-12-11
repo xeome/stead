@@ -46,8 +46,8 @@ type imageFile struct {
 		Caddy  *plugins.Caddy `yaml:"caddy"`
 		Others map[string]any `yaml:",inline"` // only the plugin's templates read them
 	} `yaml:"plugins"`
-	Public  bool   `yaml:"public"`
-	Network string `yaml:"subnet"`
+	Public bool   `yaml:"public"`
+	Subnet string `yaml:"subnet"`
 }
 
 type hostFile struct {
@@ -173,9 +173,9 @@ func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {
 	if img.DataRoot != "" && !path.IsAbs(img.DataRoot) {
 		c.fail(rel, keyLine(m, "data_root"), "data_root: not an absolute path: %s", img.DataRoot)
 	}
-	if img.Network != "" {
-		if p, err := netip.ParsePrefix(img.Network); err != nil || p != p.Masked() {
-			c.fail(rel, keyLine(m, "subnet"), "subnet: not a subnet: %s", img.Network)
+	if img.Subnet != "" {
+		if p, err := netip.ParsePrefix(img.Subnet); err != nil || p != p.Masked() {
+			c.fail(rel, keyLine(m, "subnet"), "subnet: not a subnet: %s", img.Subnet)
 		}
 	}
 	if img.Update != "" {

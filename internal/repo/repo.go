@@ -68,7 +68,7 @@ type Image struct {
 	Update    string // a systemd OnCalendar value, or empty
 	Fragment  string
 	DataRoot  string
-	Network   string
+	Subnet    string
 	Layers    []Layer // in import order
 	Apps      []*App
 	Plugins   []*PluginUse
@@ -238,7 +238,7 @@ func (c *checker) check(wantVersion string) *Repo {
 			m = c.imageFile(rel+"/image.yml", &f)
 		}
 		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), Address: f.Address, Fedora: f.Fedora, Update: f.Update,
-			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Network: f.Network, Public: f.Public}
+			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Subnet: f.Subnet, Public: f.Public}
 		c.compose(img, rel+"/image.yml", m, &f, layers, layerApps, c.apps(rel+"/apps"), all)
 		img.OK = len(c.fails) == n
 		for _, l := range img.Layers {

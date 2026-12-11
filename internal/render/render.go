@@ -248,8 +248,8 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 		b.gen[p] = "the host files"
 	}
 	shared := []string{"NetworkName=stead", "InterfaceName=stead0", netFresh}
-	if img.Network != "" {
-		shared = append(shared, "Subnet="+img.Network)
+	if img.Subnet != "" {
+		shared = append(shared, "Subnet="+img.Subnet)
 	}
 	b.unit("stead.network", "the shared network", unitText(section{"Network", shared}))
 
