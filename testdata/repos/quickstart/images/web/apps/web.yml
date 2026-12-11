@@ -1,0 +1,4 @@
+image: registry.example.com/web:1
+port: 80
+host_port: 8080
+memory: 256M
