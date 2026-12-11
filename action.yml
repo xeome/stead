@@ -18,6 +18,7 @@ runs:
       with:
         go-version-file: ${{ github.action_path }}/go.mod
         cache: false
+        check-latest: true
     # A composite action gets no INPUT_* variables.
     # exec, because a cancelled run signals only this step's shell, and action.sh must get the signal to stop before the push.
     - run: 'exec "$GITHUB_ACTION_PATH/scripts/action.sh"'

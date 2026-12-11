@@ -273,7 +273,7 @@ func (c *checker) appFile(rel, name string) *App {
 		var mem Container
 		switch {
 		case mn.Kind == yaml.MappingNode:
-			mn.Decode(&mem) // the decode of the whole file already reported its faults
+			_ = mn.Decode(&mem) // the decode of the whole file already reported its faults
 		case mn.Tag != "!!null":
 			continue // already failed as not a map
 		}

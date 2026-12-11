@@ -515,8 +515,8 @@ func TestSecrets(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Error("secrets still runs after 2 s, want a failure at once")
-			cmd.Process.Kill()
-			<-done
+			_ = cmd.Process.Kill()
+			<-done //nolint:errcheck // reaps the killed process; its exit status is moot
 		}
 		if exists(filepath.Join(h.root, "run/stead/secrets/app.env")) {
 			t.Error("app.env exists with no host key")

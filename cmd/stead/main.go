@@ -85,7 +85,7 @@ func main() {
 func check(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	fix := fs.Bool("fix", false, "encrypt each secret file to the host key and the editor keys")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 	// flag stops at the first argument that is not a flag, so a flag after
 	// the folder would be ignored.
 	if fs.NArg() > 1 {

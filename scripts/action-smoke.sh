@@ -26,7 +26,7 @@ export GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@example.com
 # The variable picks actionlint 1.7.12 where mise provides it, and does nothing elsewhere.
 go build -o "$tmp/stead" ./cmd/stead
 mkdir "$tmp/init"
-HOME=$tmp/home XDG_CONFIG_HOME= SOPS_AGE_KEY_FILE= "$tmp/stead" init "$tmp/init" >/dev/null
+HOME=$tmp/home XDG_CONFIG_HOME='' SOPS_AGE_KEY_FILE='' "$tmp/stead" init "$tmp/init" >/dev/null
 MISE_ACTIONLINT_VERSION=1.7.12 actionlint "$tmp/init/.github/workflows/build.yml" "$tmp/init/.github/workflows/scan.yml" || fail "actionlint failed on the workflows stead init writes"
 echo "action-smoke: ok, actionlint"
 
@@ -101,6 +101,7 @@ echo "action-smoke: ok, a failed host build still pushes the other host, in $((S
 
 stub() {
 	echo "$1" >"$tmp/grype.json"
+	# shellcheck disable=SC2016 # $1 is the stub's own argument
 	printf '#!/bin/sh\necho "$1" >>%q\ncat %q\n' "$tmp/scanned" "$tmp/grype.json" >"$tmp/grype"
 	chmod +x "$tmp/grype"
 	rm -f "$tmp/scanned"

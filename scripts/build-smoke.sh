@@ -145,6 +145,7 @@ grep -qxF "app: caddy.service on: plugin caddy checks it at boot" "$tmp/report" 
 [ "$(enabled "$shared" caddy.service)" = enabled ] || fail "caddy.service is not enabled"
 in_image "$shared" "caddy build-info | grep -qF $caddy_module" || fail "/usr/bin/caddy is not built with $caddy_module"
 in_image "$shared" 'getent passwd caddy >/dev/null' || fail "the image has no caddy user"
+# shellcheck disable=SC2016 # expands in the image
 in_image "$shared" 'out=$(systemd-analyze verify caddy.service 2>&1) && [ -z "$out" ] || { printf "%s\n" "$out" >&2; exit 1; }' || fail "systemd-analyze verify caddy.service failed"
 in_image "$shared" 'semanage boolean -l -C | grep -q "^httpd_can_network_connect *(on"' || fail "httpd_can_network_connect is not on"
 in_image "$one" 'caddy adapt --config /usr/share/stead/caddy/Caddyfile 2>/dev/null | grep -q one-snippet.example.com' || fail "host one's Caddy snippet is not imported"
@@ -154,6 +155,7 @@ in_image "$one" 'caddy adapt --config /usr/share/stead/caddy/Caddyfile 2>/dev/nu
 got=$(in_image "$one" 'stat -c "%a %u:%g" /usr/share/private; stat -c "%u:%g" /usr/share/private/note /etc/motd /etc/issue /usr/libexec/stead/update /etc/hostname')
 [ "$got" = "700 0:0"$'\n0:0\n0:0\n0:0\n0:0\n0:0' ] || fail "modes and owners in host one: $got"
 in_image "$one" 'test ! -e /etc/local.conf' || fail "the image holds /etc/local.conf, which git ignores"
+# shellcheck disable=SC2016 # expands in the image
 in_image "$one" 'test "$(readlink /etc/smoke-link)" = /var/lib/smoke && test "$(readlink /usr/lib/systemd/system/smoke-masked.service)" = /dev/null' ||
 	fail "the layer's symlinks are not in the image"
 

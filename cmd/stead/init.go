@@ -53,7 +53,7 @@ jobs:
 func initRepo(args []string) int {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	noCI := fs.Bool("no-ci", false, "write no GitHub workflows")
-	fs.Parse(args)
+	_ = fs.Parse(args)
 	if fs.NArg() > 1 {
 		flag.Usage()
 		return 2

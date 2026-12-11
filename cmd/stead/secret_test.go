@@ -197,12 +197,14 @@ func (k *sopsKit) stead(dir string, env []string, args ...string) (stdout []stri
 
 func (k *sopsKit) noSopsConfig(dir string) {
 	k.t.Helper()
-	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && d.Name() == ".sops.yaml" {
 			k.t.Errorf("%s exists", p)
 		}
 		return err
-	})
+	}); err != nil {
+		k.t.Fatal(err)
+	}
 }
 
 func (k *sopsKit) values(p string) []string {

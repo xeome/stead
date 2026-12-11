@@ -11,6 +11,7 @@ permissions:
   contents: read
 
 jobs:
+  # check-latest: setup-go otherwise takes the runner's cached Go, which can lag the latest patch release.
   test:
     runs-on: ubuntu-24.04
     # go test runs caddy and podman's quadlet generator. Ubuntu's podman 4.9 has no .pod units and no Memory= key.
@@ -23,13 +24,42 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          check-latest: true
+      # The pin is the one the host images install.
       - name: Install sops
         run: |
-          curl -fsSLo /usr/local/bin/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
-          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  /usr/local/bin/sops" | sha256sum -c -
+          { read -r sum; read -r version; } < <(sed -nE 's/.*arch=amd64 sum=([0-9a-f]{64}) .*/\1/p; s#.*/download/(v[0-9.]+)/sops-.*#\1#p' internal/build/build.go)
+          curl -fsSLo /usr/local/bin/sops "https://github.com/getsops/sops/releases/download/$version/sops-$version.linux.amd64"
+          echo "$sum  /usr/local/bin/sops" | sha256sum -c -
           chmod 755 /usr/local/bin/sops
-      - run: go vet ./...
       - run: go test ./...
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+
+  shellcheck:
+    runs-on: ubuntu-24.04
+    container: quay.io/fedora/fedora:44
+    steps:
+      # With no git, checkout unpacks a tarball.
+      - run: dnf -y install ShellCheck tar
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/shellcheck.sh
+
+  scenarios:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/scenarios.sh
 
   build-smoke:
     # Ubuntu 24.04's podman 4.9 (buildah 1.33) rejects RUN heredocs.
@@ -40,6 +70,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          check-latest: true
       # skopeo before 1.25 ignores CONTAINERS_REGISTRIES_CONF, which build-smoke.sh sets, but reads this user file.
       # The location has no port, so it covers the smoke registry's random port only by a prefix match that upstream marks "don't rely on".
       - name: Let skopeo reach the smoke registry without TLS

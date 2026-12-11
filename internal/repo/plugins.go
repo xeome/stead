@@ -135,7 +135,7 @@ func (c *checker) appPlugins(rel string, m *yaml.Node, a *App) {
 			c.fail(rel, key.Line, "%s: settings required", n)
 		}
 		var v any
-		val.Decode(&v) // a map or not, the plugin's own checks or templates read it
+		_ = val.Decode(&v) // a map or not, the plugin's own checks or templates read it
 		if a.Plugins == nil {
 			a.Plugins, a.pluginKeys = map[string]any{}, map[string]*yaml.Node{}
 		}
@@ -194,7 +194,7 @@ func (c *checker) listed(img *Image, rel string, m *yaml.Node, caddy *plugins.Ca
 			continue
 		}
 		var v any
-		val.Decode(&v)
+		_ = val.Decode(&v)
 		img.Plugins = append(img.Plugins, &PluginUse{Plugin: p, Settings: v})
 		if p.Name == "caddy" {
 			c.caddySettings(rel, key, val, caddy)

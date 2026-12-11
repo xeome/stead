@@ -144,6 +144,7 @@ fi
 fix=$(sed -n 's/^stopped: .*: //p' <<<"$out")
 [ -n "$fix" ] || fail "step 2 did not stop with a fix: $out"
 echo "install-vm: ok, step 2 stops: $fix"
+# shellcheck disable=SC2001 # the first ~<user> on each line, as the owner would edit it
 sed 's/~<user>/~fedora/' <<<"$fix" | "${vm[@]}" fedora@127.0.0.1 sudo bash -s
 
 # podman login reads the password only from a terminal. It reads the username
@@ -166,7 +167,7 @@ seen() {
 }
 # The typed line, which the terminal echoes, does not hold the marker that printf prints.
 ran() {
-	echo "printf '%s-%s\n' stead-step-$1 done" >&3
+	printf '%s\n' "printf '%s-%s\n' stead-step-$1 done" >&3
 	seen "stead-step-$1-done" 1
 }
 seen ']# ' 1; step 1 >&3

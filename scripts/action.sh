@@ -44,7 +44,7 @@ done
 
 registries=$(for a in "${address[@]}"; do registry "$a"; done | sort -u)
 login() {
-	[ "$(wc -w <<<"$registries")" -le 1 ] || fail "the images name more than one registry: $(echo $registries)"
+	[ "$(wc -w <<<"$registries")" -le 1 ] || fail "the images name more than one registry: ${registries//$'\n'/ }"
 	if [ -n "$registries" ]; then
 		printf '%s' "$STEAD_PASSWORD" | podman login --username "$STEAD_USERNAME" --password-stdin "$registries"
 	fi
@@ -99,6 +99,7 @@ scan() {
 	}
 	if [ -n "$kev" ]; then
 		echo "$1: known-exploited:"
+		# shellcheck disable=SC2001 # a prefix on every line, which no parameter expansion gives
 		echo "$kev" | sed 's/^/  /'
 		code=1
 	fi
