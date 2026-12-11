@@ -1,0 +1,1 @@
+COPY --from=proxy /build-info /usr/share/nginx/build-info

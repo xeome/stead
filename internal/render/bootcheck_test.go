@@ -209,23 +209,56 @@ func TestBootCheck(t *testing.T) {
 			t.Errorf("exit %d, curl got %q; want exit 0 and one request for %s", r.exit, r.urls, url)
 		}
 	})
-	fronted := func(t *testing.T) render.Tree {
-		return image(t, "web", listed(caddyOn), appended(y, "caddy: {domain: y.example.com}\n"))
+	// App site of the plugin repo sets the key of the probe plugin proxy, and no health.
+	probed := func(t *testing.T, muts ...mutation) render.Tree {
+		return imageOf(t, loadRepo(t, "plugin", muts...), "edge")
 	}
-	const port = "http://127.0.0.1:9000/"
-	t.Run("Caddy-fronted port answering 404 passes", func(t *testing.T) {
-		if r := bootCheck(t, fronted(t), required, fake{code: "404"}); r.exit != 0 || !slices.Equal(r.urls, []string{port}) {
+	const (
+		port     = "http://127.0.0.1:8080/"
+		edgeSite = "images/edge/apps/site.yml"
+	)
+	t.Run("Probed app answering 404 passes", func(t *testing.T) {
+		if r := bootCheck(t, probed(t), required, fake{code: "404"}); r.exit != 0 || !slices.Equal(r.urls, []string{port}) {
 			t.Errorf("exit %d, curl got %q, stderr %q; want exit 0 and one request for %s", r.exit, r.urls, r.stderr, port)
 		}
 	})
-	t.Run("Caddy-fronted port answering 503 fails", func(t *testing.T) {
-		if r := bootCheck(t, fronted(t), required, fake{code: "503"}); r.exit != 1 || !strings.Contains(r.stderr, port) {
+	t.Run("Probed app answering 503 fails", func(t *testing.T) {
+		if r := bootCheck(t, probed(t), required, fake{code: "503"}); r.exit != 1 || !strings.Contains(r.stderr, port) {
 			t.Errorf("exit %d, stderr %q; want exit 1 and %s named", r.exit, r.stderr, port)
 		}
 	})
-	t.Run("Caddy-fronted port that does not answer fails", func(t *testing.T) {
-		if r := bootCheck(t, fronted(t), required, fake{code: "000"}); r.exit != 1 {
+	t.Run("Probed app that does not answer fails", func(t *testing.T) {
+		if r := bootCheck(t, probed(t), required, fake{code: "000"}); r.exit != 1 {
 			t.Errorf("exit %d, want 1", r.exit)
+		}
+	})
+	t.Run("App with health is not probed on its host_port", func(t *testing.T) {
+		tree := probed(t, appended(edgeSite, "health: "+health+"\n"))
+		if r := bootCheck(t, tree, required, fake{code: "200"}); r.exit != 0 || !slices.Equal(r.urls, []string{health}) {
+			t.Errorf("exit %d, curl got %q; want exit 0 and one request for %s", r.exit, r.urls, health)
+		}
+	})
+	t.Run("a pod with a member health is not probed on its host_port", func(t *testing.T) {
+		tree := probed(t, write("images/edge/apps/forum.yml", "host_port: 8081\nport: 3000\nproxy: {server_name: forum.example.com}\ncontainers:\n"+
+			"  - {image: registry.example.com/forum:2, name: app, memory: 64M}\n"+
+			"  - {image: registry.example.com/db:1, name: db, memory: 64M, health: \"http://127.0.0.1:8081/health\"}\n"))
+		r := bootCheck(t, tree, required, fake{code: "200"})
+		slices.Sort(r.urls) // the script polls each URL in its own shell, in no order
+		if want := []string{port, "http://127.0.0.1:8081/health"}; r.exit != 0 || !slices.Equal(r.urls, want) {
+			t.Errorf("exit %d, curl got %q; want exit 0 and only %q: the member's health URL and the probe of app site", r.exit, r.urls, want)
+		}
+	})
+	t.Run("two probe plugins give two probes", func(t *testing.T) {
+		tree := probed(t, write("plugins/gate/plugin.yml", "app_settings: true\nprobe: true\n"),
+			replace("images/edge/image.yml", "plugins:\n", "plugins:\n  gate: {}\n"), appended(edgeSite, "gate: {open: true}\n"))
+		if r := bootCheck(t, tree, required, fake{code: "404"}); r.exit != 0 || !slices.Equal(r.urls, []string{port, port}) {
+			t.Errorf("exit %d, curl got %q; want exit 0 and two requests for %s", r.exit, r.urls, port)
+		}
+	})
+	t.Run("probe on a plugin without app settings does nothing", func(t *testing.T) {
+		tree := image(t, "web", write("plugins/ntfy/plugin.yml", "app_settings: false\nprobe: true\n"))
+		if r := bootCheck(t, tree, required, fake{code: "404"}); r.exit != 0 || len(r.urls) != 0 {
+			t.Errorf("exit %d, curl got %q, stderr %q; want exit 0 and no request", r.exit, r.urls, r.stderr)
 		}
 	})
 	t.Run("Health URL answering 404 fails", func(t *testing.T) {

@@ -1,8 +1,87 @@
+{{- /* The checks come before any site, and collect every message, so that one check run reports every bad setting and app. */ -}}
+{{- $map := "map[string]interface {}" -}}
+{{- $list := "[]interface {}" -}}
+{{- $bad := "" -}}
+{{- $sets := false -}}
+{{- if eq (printf "%T" .settings) "<nil>" -}}
+	{{- $bad = "caddy: version: required\n" -}}
+{{- else if ne (printf "%T" .settings) $map -}}
+	{{- $bad = "caddy: want a map\n" -}}
+{{- else -}}
+	{{- range $k, $v := .settings -}}
+		{{- $t := printf "%T" $v -}}
+		{{- if eq $k "version" -}}
+			{{- if and $v (ne $t "string") -}}
+				{{- $bad = printf "%scaddy: version: want a string, such as \"2.10.2\"\n" $bad -}}
+			{{- end -}}
+		{{- else if eq $k "modules" -}}
+			{{- if and (ne $t $list) (ne $t "<nil>") -}}
+				{{- $bad = printf "%scaddy: modules: want a list\n" $bad -}}
+			{{- end -}}
+		{{- else if eq $k "address_sets" -}}
+			{{- if eq $t $map -}}
+				{{- $sets = $v -}}
+				{{- range $name, $ranges := $v -}}
+					{{- if ne (printf "%T" $ranges) $list -}}
+						{{- $bad = printf "%scaddy: address_sets: %s: want a list\n" $bad $name -}}
+					{{- end -}}
+				{{- end -}}
+			{{- else if ne $t "<nil>" -}}
+				{{- $bad = printf "%scaddy: address_sets: want a map\n" $bad -}}
+			{{- end -}}
+		{{- else if ne $k "secrets" -}}
+			{{- $bad = printf "%scaddy: %s: unknown key\n" $bad $k -}}
+		{{- end -}}
+	{{- end -}}
+	{{- if not (index .settings "version") -}}
+		{{- $bad = printf "%scaddy: version: required\n" $bad -}}
+	{{- end -}}
+{{- end -}}
+{{- range $app := .apps -}}
+	{{- range $k, $site := $app -}}
+		{{- if eq $k "caddy" -}}
+			{{- $who := printf "caddy: app %s: " $app.name -}}
+			{{- if ne (printf "%T" $site) $map -}}
+				{{- $bad = printf "%s%swant a map\n" $bad $who -}}
+			{{- else -}}
+				{{- range $key, $v := $site -}}
+					{{- $t := printf "%T" $v -}}
+					{{- if eq $key "domain" -}}
+					{{- else if eq $key "allow_from" -}}
+						{{- if and $v (ne $t "string") -}}
+							{{- $bad = printf "%s%sallow_from: want a string\n" $bad $who -}}
+						{{- else if $v -}}
+							{{- $found := false -}}
+							{{- if $sets -}}
+								{{- range $name, $ranges := $sets -}}
+									{{- if eq $name $v -}}{{- $found = true -}}{{- end -}}
+								{{- end -}}
+							{{- end -}}
+							{{- if not $found -}}
+								{{- $bad = printf "%s%sallow_from: image %s has no address set %s\n" $bad $who $.image.name $v -}}
+							{{- end -}}
+						{{- end -}}
+					{{- else if eq $key "lines" -}}
+						{{- if and (ne $t $list) (ne $t "<nil>") -}}
+							{{- $bad = printf "%s%slines: want a list\n" $bad $who -}}
+						{{- end -}}
+					{{- else -}}
+						{{- $bad = printf "%s%s%s: unknown key\n" $bad $who $key -}}
+					{{- end -}}
+				{{- end -}}
+				{{- if not (index $site "domain") -}}
+					{{- $bad = printf "%s%sdomain: required\n" $bad $who -}}
+				{{- end -}}
+			{{- end -}}
+		{{- end -}}
+	{{- end -}}
+{{- end -}}
+{{- if $bad -}}{{- fail $bad -}}{{- end -}}
 import /etc/stead/caddy/*
 {{range $app := .apps}}{{with index $app "caddy"}}
 {{.domain}} {
 {{- with index . "allow_from"}}
-	@outside not remote_ip{{range index $.settings.address_sets .}} {{.}}{{end}}
+	@outside not remote_ip{{range index (index $.settings "address_sets") .}} {{.}}{{end}}
 	handle @outside {
 		abort
 	}

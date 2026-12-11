@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -37,9 +38,11 @@ func (f Failure) String() string {
 
 type checker struct {
 	root    string
+	fsys    fs.FS
+	builtIn fs.FS
 	fails   []Failure
-	warns   []Failure
 	appKeys map[string]bool
+	probes  map[string]bool
 
 	updatesUnchecked bool
 }
@@ -50,7 +53,6 @@ func (c *checker) fail(rel string, line int, format string, a ...any) {
 
 // Load fills it even when it reports failures.
 type Repo struct {
-	Warnings   []Failure // printed among the failures, but they do not fail the check
 	Images     map[string]*Image
 	Hosts      map[string]*Host
 	EditorKeys []string // stead.yml's editor_keys
@@ -72,7 +74,6 @@ type Image struct {
 	Layers    []Layer // in import order
 	Apps      []*App
 	Plugins   []*PluginUse
-	Caddy     *plugins.Caddy
 	OK        bool
 	Public    bool
 }
@@ -91,6 +92,7 @@ type App struct {
 	Name                    string
 	File                    string
 	Dir                     string // apps/<name>/, the source of config volumes; it need not exist
+	FS                      fs.FS
 	Pod                     bool
 	Port, HostPort          int
 	Publish                 []string
@@ -100,9 +102,7 @@ type App struct {
 	Plugins                 map[string]any
 	hostPorts               []hostPort
 	rel                     string
-	node                    *yaml.Node
 	pluginKeys              map[string]*yaml.Node
-	caddy                   *plugins.Site
 }
 
 type hostPort struct {
@@ -112,12 +112,15 @@ type hostPort struct {
 
 // empty skips that check. The failures are not sorted.
 func Load(root, wantVersion string) (*Repo, []Failure) {
+	return LoadWith(root, wantVersion, plugins.Files)
+}
+
+func LoadWith(root, wantVersion string, builtIn fs.FS) (*Repo, []Failure) {
 	if fi, err := os.Stat(root); err == nil && !fi.IsDir() {
 		return &Repo{}, []Failure{{root, 0, "not a folder"}}
 	}
-	c := &checker{root: root}
+	c := &checker{root: root, fsys: os.DirFS(cmp.Or(root, ".")), builtIn: builtIn}
 	r := c.check(wantVersion)
-	r.Warnings = c.warns
 	r.UpdatesUnchecked = c.updatesUnchecked
 	return r, c.fails
 }
@@ -134,13 +137,13 @@ const (
 )
 
 func (c *checker) kind(rel string) (exists, isDir bool) {
-	fi, err := os.Stat(filepath.Join(c.root, rel))
+	fi, err := fs.Stat(c.fsys, rel)
 	return err == nil, err == nil && fi.IsDir()
 }
 
 func (c *checker) entries(rel string) []string {
-	des, err := os.ReadDir(filepath.Join(c.root, rel))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	des, err := fs.ReadDir(c.fsys, rel)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		c.fail(rel, 0, "%v", err)
 	}
 	var names []string
@@ -185,10 +188,14 @@ func (c *checker) folders(rel string) map[string]bool {
 }
 
 func (c *checker) fragment(rel string) string {
-	if exists, isDir := c.kind(rel + "/Containerfile"); !exists || isDir {
+	if exists, isDir := c.kind(rel); !exists || isDir {
 		return ""
 	}
-	return filepath.Join(c.root, rel, "Containerfile")
+	b, err := fs.ReadFile(c.fsys, rel)
+	if err != nil {
+		c.fail(rel, 0, "%v", err)
+	}
+	return string(b)
 }
 
 func (c *checker) required(rel string) bool {
@@ -238,7 +245,7 @@ func (c *checker) check(wantVersion string) *Repo {
 			m = c.imageFile(rel+"/image.yml", &f)
 		}
 		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), Address: f.Address, Fedora: f.Fedora, Update: f.Update,
-			Fragment: c.fragment(rel), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Subnet: f.Subnet, Public: f.Public}
+			Fragment: c.fragment(rel + "/Containerfile"), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Subnet: f.Subnet, Public: f.Public}
 		c.compose(img, rel+"/image.yml", m, &f, layers, layerApps, c.apps(rel+"/apps"), all)
 		img.OK = len(c.fails) == n
 		for _, l := range img.Layers {
@@ -335,7 +342,7 @@ func (c *checker) compose(img *Image, rel string, m *yaml.Node, f *imageFile, la
 			continue
 		}
 		seen[l] = true
-		img.Layers = append(img.Layers, Layer{l, filepath.Join(c.root, "layers", l), c.fragment("layers/" + l)})
+		img.Layers = append(img.Layers, Layer{l, filepath.Join(c.root, "layers", l), c.fragment("layers/" + l + "/Containerfile")})
 		for _, a := range slices.Sorted(maps.Keys(layerApps[l])) {
 			if prev, ok := from[a]; ok {
 				c.fail(rel, line, "image %s: layers %s and %s both hold app %s", img.Name, prev, l, a)
@@ -346,7 +353,7 @@ func (c *checker) compose(img *Image, rel string, m *yaml.Node, f *imageFile, la
 		}
 	}
 	maps.Copy(apps, own)
-	apps = c.listed(img, rel, m, f.Plugins.Caddy, all, apps)
+	apps = c.listed(img, rel, m, all, apps)
 	used := map[hostPort]string{}
 	told := map[string]bool{}
 	for _, n := range slices.Sorted(maps.Keys(apps)) {
@@ -384,7 +391,7 @@ func empty(doc *yaml.Node) bool {
 }
 
 func (c *checker) loadAs(rel string, pick func(m *yaml.Node) any) *yaml.Node {
-	b, err := os.ReadFile(filepath.Join(c.root, rel))
+	b, err := fs.ReadFile(c.fsys, rel)
 	if err != nil {
 		c.fail(rel, 0, "%v", err)
 		return nil

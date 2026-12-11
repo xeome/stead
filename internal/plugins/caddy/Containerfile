@@ -1,0 +1,4 @@
+# Fedora's package brings the caddy user and unit; this binary holds the modules.
+COPY --from=caddy /usr/bin/caddy /usr/bin/caddy
+# /var stays empty in a bootc image; tmpfiles.d makes the folder at boot.
+RUN rm -rf /var/lib/caddy

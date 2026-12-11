@@ -4,10 +4,10 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/binary"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"net/url"
-	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -17,8 +17,6 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
-
-	"github.com/xeome/stead/internal/plugins"
 )
 
 type steadFile struct {
@@ -37,17 +35,14 @@ type testHost struct {
 }
 
 type imageFile struct {
-	Address  string   `yaml:"address"`
-	Fedora   int      `yaml:"fedora"`
-	Update   string   `yaml:"update"`
-	DataRoot string   `yaml:"data_root"`
-	Imports  []string `yaml:"imports"`
-	Plugins  struct {
-		Caddy  *plugins.Caddy `yaml:"caddy"`
-		Others map[string]any `yaml:",inline"` // only the plugin's templates read them
-	} `yaml:"plugins"`
-	Public bool   `yaml:"public"`
-	Subnet string `yaml:"subnet"`
+	Address  string         `yaml:"address"`
+	Fedora   int            `yaml:"fedora"`
+	Update   string         `yaml:"update"`
+	DataRoot string         `yaml:"data_root"`
+	Imports  []string       `yaml:"imports"`
+	Plugins  map[string]any `yaml:"plugins"` // stead reads only their secrets key, the plugin's templates the rest
+	Public   bool           `yaml:"public"`
+	Subnet   string         `yaml:"subnet"`
 }
 
 type hostFile struct {
@@ -249,11 +244,12 @@ func (c *checker) appFile(rel, name string) *App {
 	if isPod {
 		sh = &p.shared
 	}
+	config, _ := fs.Sub(c.fsys, strings.TrimSuffix(rel, ".yml"))
 	a := &App{
-		Name: name, File: filepath.Join(c.root, rel), Dir: filepath.Join(c.root, strings.TrimSuffix(rel, ".yml")),
+		Name: name, File: filepath.Join(c.root, rel), Dir: filepath.Join(c.root, strings.TrimSuffix(rel, ".yml")), FS: config,
 		Pod: isPod, Port: s.Port, HostPort: sh.HostPort, Publish: sh.Publish, OwnNetwork: sh.Network == "own", HostNetwork: sh.Network == "host",
 		Rollback: !has(m, "rollback") || sh.Rollback, Autostart: !has(m, "autostart") || sh.Autostart,
-		Containers: []Container{s.Container}, rel: rel, node: m,
+		Containers: []Container{s.Container}, rel: rel,
 	}
 	if sh.HostPort != 0 {
 		a.hostPorts = append(a.hostPorts, hostPort{sh.HostPort, "tcp"})
@@ -350,7 +346,7 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 			c.fail(rel, line, "volumes: %s leaves the app's folder", v)
 		case src == "config" || strings.HasPrefix(src, "config/"):
 			sub := strings.TrimPrefix(src, "config")
-			if _, err := os.Stat(filepath.Join(app.Dir, sub)); err != nil {
+			if _, err := fs.Stat(app.FS, path.Join(".", sub)); err != nil {
 				c.fail(rel, line, "volumes: %s: no %s", v, path.Join("apps", app.Name, sub))
 			}
 		}

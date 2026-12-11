@@ -12,8 +12,8 @@ A single-container app SHALL use only the keys `image` (required), `port`, `host
 - **THEN** stead prints `images/web/apps/y.yml:1: memory: required` and exits 1
 
 #### Scenario: Unknown app key
-- **WHEN** line 2 of `images/web/apps/y.yml` is `caddy: {domain: files.example.com}`, and image `web` does not list `caddy`
-- **THEN** stead prints `images/web/apps/y.yml:2: caddy: image web does not list plugin caddy` and exits 1, and once `web` lists `caddy` the key passes
+- **WHEN** plugin `bell` has `app_settings: true`, line 2 of `images/web/apps/y.yml` is `bell: {sound: ding}`, and image `web` does not list `bell`
+- **THEN** stead prints `images/web/apps/y.yml:2: bell: image web does not list plugin bell` and exits 1, and once `web` lists `bell` the key passes
 
 #### Scenario: App key that no plugin defines
 - **WHEN** line 2 of `images/web/apps/y.yml` is `colour: red`, and no plugin is named `colour`

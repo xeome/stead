@@ -1,0 +1,5 @@
+image: registry.example.com/site:3
+port: 8080
+host_port: 8080
+memory: 64M
+proxy: {server_name: site.example.com}

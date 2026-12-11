@@ -5,7 +5,7 @@
 
 ## Requirements
 ### Requirement: Report every failure
-`stead check` SHALL run every check, print every failure and every warning to stdout sorted by file and line, as `<file>:<line>: <message>`, or `<path>: <message>` for a layout failure with no line, and exit 1 when there is any failure and 0 when there is none. A warning SHALL NOT fail the check.
+`stead check` SHALL run every check, print every failure to stdout sorted by file and line, as `<file>:<line>: <message>`, or `<path>: <message>` for a failure with no line, such as a layout failure or a plugin's `fail` message, which prints as `images/<name>/image.yml: <message>`, and exit 1 when there is any failure and 0 when there is none.
 
 #### Scenario: Valid repo passes
 - **WHEN** the user runs `stead check` on a repo with one layer, two images, three hosts and a pod app

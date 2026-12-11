@@ -1,2 +1,5 @@
 app_settings: true
 check: [caddy.service]
+packages: [caddy]
+build_checks: ["caddy adapt --config /usr/share/stead/caddy/Caddyfile >/dev/null"]
+probe: true

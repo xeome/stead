@@ -1,0 +1,7 @@
+address: registry.example.com/stead/edge
+fedora: 44
+plugins:
+  proxy:
+    version: "1.27"
+    secrets: [tls]
+public: true

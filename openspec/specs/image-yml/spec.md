@@ -5,7 +5,7 @@ images/<name>/image.yml defines one shared host image: where it is pushed, its F
 
 ## Requirements
 ### Requirement: image.yml keys
-`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings; Caddy's settings are checked as the caddy spec states, and a local plugin's settings are read only by its templates), `public` (optional true or false) and `subnet` (optional).
+`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings; stead reads only the `secrets` key of a plugin's settings, as the plugins spec states, and the plugin's templates read the rest), `public` (optional true or false) and `subnet` (optional).
 
 #### Scenario: image.yml without fedora
 - **WHEN** `images/db/image.yml` holds only `address: registry.example.com/stead/db`

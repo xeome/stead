@@ -214,7 +214,7 @@ func varCheck(paths []string) []string {
 	return append(out, "PATHS")
 }
 
-func Shared(dir string, img *repo.Image, levels []render.Level, l Labels, pin func(ref string) (string, error)) ([]hostfiles.Unit, error) {
+func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hostfiles.Unit, error) {
 	registry, _ := repo.Registry(img.Address)
 	s := hostfiles.Settings{Update: img.Update, Registry: registry}
 	scratch, err := os.MkdirTemp("", "stead-hostfiles")
@@ -232,28 +232,18 @@ func Shared(dir string, img *repo.Image, levels []render.Level, l Labels, pin fu
 	report = append(report, hostfiles.Unit{Name: "greenboot-healthcheck.service", On: true, Reason: "runs the boot checks"})
 
 	var b strings.Builder
-	pkgs := packages
-	if c := img.Caddy; c != nil {
-		// Fedora's package brings the caddy user and unit; the binary is built with the modules.
-		builder := "docker.io/library/caddy:" + c.Version + "-builder"
-		digest, err := pin(builder)
-		if err != nil {
-			return nil, fmt.Errorf("cannot pin %s: %w", builder, err)
+	// One dnf step, so that its one cleanup covers the packages of the plugins too.
+	pkgs := slices.Clone(packages)
+	for _, p := range img.Plugins {
+		if p.On && len(p.Packages) > 0 {
+			pkgs[0] += " " + words(p.Packages)
 		}
-		args := []string{"CGO_ENABLED=0", "xcaddy", "build", "v" + c.Version}
-		for _, m := range c.Modules {
-			args = append(args, "--with", m)
-		}
-		fmt.Fprintf(&b, "FROM docker.io/library/caddy@%s AS caddy\nRUN %s --output /usr/bin/caddy\n", digest, words(args))
-		pkgs = slices.Clone(packages)
-		pkgs[0] += " caddy"
-		pkgs[len(pkgs)-1] += " /var/lib/caddy"
+	}
+	for _, lv := range levels {
+		b.WriteString(lv.Build)
 	}
 	fmt.Fprintf(&b, "FROM quay.io/fedora/fedora-bootc:%d\n", img.Fedora)
 	b.WriteString(run("", pkgs...))
-	if img.Caddy != nil {
-		b.WriteString("COPY --from=caddy /usr/bin/caddy /usr/bin/caddy\n")
-	}
 	b.WriteString("ADD hostfiles.tar /\n")
 	merged, from := render.Tree{}, map[string]string{}
 	for i, lv := range levels {
@@ -266,11 +256,7 @@ func Shared(dir string, img *repo.Image, levels []render.Level, l Labels, pin fu
 			b.WriteString("ADD " + name + " /\n")
 		}
 		if lv.Fragment != "" {
-			text, err := os.ReadFile(lv.Fragment)
-			if err != nil {
-				return nil, err
-			}
-			b.WriteString(strings.TrimRight(string(text), "\n") + "\n")
+			b.WriteString(strings.TrimRight(lv.Fragment, "\n") + "\n")
 		}
 		for p, e := range t {
 			merged[p], from[p] = e, lv.Name
@@ -331,9 +317,14 @@ func Host(dir, base string, img *repo.Image, tree render.Tree, l Labels) ([]host
 		checks = append(checks, quadletCheck...)
 	}
 	checks = append(checks, verifyCheck(regular(tree), masked)...)
-	// On the final config, with the host's snippets in /etc/stead/caddy/.
-	if img.Caddy != nil {
-		checks = append(checks, "caddy adapt --config /usr/share/stead/caddy/Caddyfile >/dev/null")
+	for _, p := range img.Plugins {
+		if !p.On {
+			continue
+		}
+		for _, check := range p.BuildChecks {
+			failed := words([]string{"stead: plugin " + p.Name + ": build check failed: " + check})
+			checks = append(checks, "if ! sh -euc "+words([]string{check})+"; then", "\techo "+failed+" >&2; exit 1", "fi")
+		}
 	}
 	text := "FROM " + base + "\nADD host.tar /\n" + run(tmpfs, checks...) + l.lines()
 	return report, os.WriteFile(filepath.Join(dir, "Containerfile"), []byte(text), 0o644)

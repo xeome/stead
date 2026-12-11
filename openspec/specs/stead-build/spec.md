@@ -1,7 +1,7 @@
 # stead-build Specification
 
 ## Purpose
-`stead build [image...]` builds the images of a stead repo on the build machine with podman: one shared image per image, and on top of it one thin image per host, ready to push. This spec states what the build runs, what the images hold, which checks fail a build and what stead prints. The `Containerfile` of a layer or an image is a fragment, which the shared build runs after the files of that level. A fragment is for packages, symlinks, SELinux contexts and users. It is not for `FROM` or `ENTRYPOINT`, for removing podman, greenboot or bootc, or for changing a file that stead writes. The files of the plugins that ship and Caddy's builder stage are part of it. Pushing and installing an image, and a build for another architecture, are not part of it.
+`stead build [image...]` builds the images of a stead repo on the build machine with podman: one shared image per image, and on top of it one thin image per host, ready to push. This spec states what the build runs, what the images hold, which checks fail a build and what stead prints. The `Containerfile` of a layer or an image is a fragment, which the shared build runs after the files of that level. A fragment is for packages, symlinks, SELinux contexts and users. It is not for `FROM` or `ENTRYPOINT`, for removing podman, greenboot or bootc, or for changing a file that stead writes. A `FROM` goes in a plugin's `build.Containerfile`, whose stage comes before the final `FROM`. The files, packages, build stages and build checks of the plugins that ship are part of it, as the plugins spec states. Pushing and installing an image, and a build for another architecture, are not part of it.
 
 ## Requirements
 ### Requirement: Check before build

@@ -1,0 +1,5 @@
+app_settings: true
+check: [nginx.service]
+packages: [nginx, "nginx(abi)"]
+build_checks: ["nginx -t -q"]
+probe: true

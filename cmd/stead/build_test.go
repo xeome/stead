@@ -360,9 +360,8 @@ func TestBuild(t *testing.T) {
 	})
 
 	t.Run("Plugin that no app turns on", func(t *testing.T) {
-		const ntfy = "  ntfy: {topic: example}\n"
-		b := runBuild(t, devBin, []string{"web"}, nil, replace("images/web/image.yml", ntfy, ntfy+"  caddy: {version: 2.10.2}\n"))
-		for _, want := range []string{"web: caddy off: no app sets caddy", "web: ntfy on: listed in image.yml"} {
+		b := runBuild(t, devBin, []string{"web"}, nil, bell, plugin("images/web/image.yml", "  bell: {}\n"))
+		for _, want := range []string{"web: bell off: no app sets bell", "web: ntfy on: listed in image.yml"} {
 			if !slices.Contains(b.stdout, want) {
 				t.Errorf("stdout has no line %q:\n%s", want, strings.Join(b.stdout, "\n"))
 			}

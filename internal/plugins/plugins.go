@@ -4,18 +4,7 @@ package plugins
 
 import "embed"
 
-//go:embed caddy
+// A pattern with a slash, so the Go files of this package stay out.
+//
+//go:embed */*
 var Files embed.FS
-
-type Caddy struct {
-	Version     string              `yaml:"version"`
-	Modules     []string            `yaml:"modules"` // each path@version
-	AddressSets map[string][]string `yaml:"address_sets"`
-	Secrets     []string            `yaml:"secrets"`
-}
-
-type Site struct {
-	Domain    string   `yaml:"domain"`
-	AllowFrom string   `yaml:"allow_from"`
-	Lines     []string `yaml:"lines"`
-}

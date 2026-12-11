@@ -1,0 +1,2 @@
+image: registry.example.com/worker:1
+memory: 64M

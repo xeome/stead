@@ -178,7 +178,7 @@ func buildImage(r *repo.Repo, name string, l build.Labels, src, dir, only string
 	}
 	tag := "localhost/stead/" + name + ":shared"
 	id, units, err := image(tag, "--pull=newer", func(ctx string) ([]hostfiles.Unit, error) {
-		return build.Shared(ctx, img, levels, l, build.Pin)
+		return build.Shared(ctx, img, levels, l)
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "stead: image %s: %v; its hosts are not built: %s\n", name, err, strings.Join(hosts, " "))

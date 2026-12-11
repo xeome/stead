@@ -152,11 +152,7 @@ func (c *checker) hostSecrets(h *Host, img *Image, rel string) {
 		if !u.On {
 			continue
 		}
-		names := u.Secrets
-		if u.Name == "caddy" && img.Caddy != nil {
-			names = append(slices.Clone(names), img.Caddy.Secrets...)
-		}
-		for _, n := range names {
+		for _, n := range u.Secrets {
 			f := n + ".env.sops"
 			if have[f] == nil && !told[f] {
 				told[f] = true

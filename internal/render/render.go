@@ -66,7 +66,8 @@ func Write(t Tree, dir string) error {
 type Level struct {
 	Name     string
 	Tree     Tree
-	Fragment string // runs after the level's files; empty when the level has none
+	Fragment string // Containerfile text that runs after the level's files; empty when the level has none
+	Build    string // Containerfile text that comes before the final FROM; empty when a plugin has no build.Containerfile
 }
 
 // A later level replaces the paths of an earlier one. The image must have
@@ -76,7 +77,7 @@ func Image(r *repo.Repo, name string, pin func(ref string) (string, error)) ([]L
 	img := r.Images[name]
 	b := build(img, pin)
 	levels := append(b.plugins, b.layers...)
-	return append(levels, Level{"image " + name, b.tree, img.Fragment}), b.fails
+	return append(levels, Level{Name: "image " + name, Tree: b.tree, Fragment: img.Fragment}), b.fails
 }
 
 // The host must have loaded OK.
@@ -97,7 +98,7 @@ func Host(r *repo.Repo, name string) (Tree, []repo.Failure) {
 		}
 		b.add("usr/share/stead/secrets/"+s.Name, "host "+name+"'s secrets", data, 0o644)
 	}
-	b.overlay(b.tree, b.files(filepath.Join(h.Dir, "rootfs")), "host "+name)
+	b.overlay(b.tree, b.folder(filepath.Join(h.Dir, "rootfs")), "host "+name)
 	return b.tree, b.fails
 }
 
@@ -172,11 +173,13 @@ func (b *builder) unit(file, who, text string) {
 	}
 }
 
-func (b *builder) files(root string) Tree {
+func (b *builder) folder(root string) Tree { return b.files(os.DirFS(root), root) }
+
+func (b *builder) files(fsys fs.FS, root string) Tree {
 	t := Tree{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if p == root && errors.Is(err, fs.ErrNotExist) {
+			if p == "." && errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			return err
@@ -184,15 +187,14 @@ func (b *builder) files(root string) Tree {
 		if d.IsDir() {
 			return nil
 		}
-		rel, _ := filepath.Rel(root, p)
-		e := Entry{Mode: 0o644, src: p}
+		e := Entry{Mode: 0o644, src: filepath.Join(root, p)}
 		switch {
 		case d.Type()&fs.ModeSymlink != 0:
-			if e.Link, err = os.Readlink(p); err != nil {
+			if e.Link, err = fs.ReadLink(fsys, p); err != nil {
 				return err
 			}
 		case d.Type().IsRegular():
-			if e.Data, err = os.ReadFile(p); err != nil {
+			if e.Data, err = fs.ReadFile(fsys, p); err != nil {
 				return err
 			}
 			if info, err := d.Info(); err != nil {
@@ -201,9 +203,9 @@ func (b *builder) files(root string) Tree {
 				e.Mode = 0o755
 			}
 		default:
-			return fmt.Errorf("%s: neither a file nor a symlink", p)
+			return fmt.Errorf("%s: neither a file nor a symlink", e.src)
 		}
-		t[filepath.ToSlash(rel)] = e
+		t[p] = e
 		return nil
 	})
 	if err != nil {
@@ -355,11 +357,15 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 				urls = append(urls, probe{c.Health, "2??"})
 			}
 		}
-		// Caddy answers for the app, so any answer short of a server error means it is up.
-		if img.Caddy != nil && a.Plugins["caddy"] != nil && len(urls) == 0 {
-			urls = append(urls, probe{fmt.Sprintf("http://127.0.0.1:%d/", a.HostPort), "[1-4]??"})
+		// The plugin answers for the app, so any answer short of a server error means the app is up.
+		if len(urls) == 0 {
+			for _, u := range img.Plugins {
+				if u.On && u.Probe && a.Plugins[u.Name] != nil {
+					urls = append(urls, probe{fmt.Sprintf("http://127.0.0.1:%d/", a.HostPort), "[1-4]??"})
+				}
+			}
 		}
-		config := b.files(a.Dir)
+		config := b.files(a.FS, a.Dir)
 		for _, p := range slices.Sorted(maps.Keys(config)) {
 			b.addEntry(path.Join("usr/share/stead/apps", a.Name, p), who, config[p])
 		}
@@ -383,12 +389,16 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 			check = &wanted
 		}
 		check.Units = append(check.Units, u.Check...)
-		level := b.templates(img, u)
-		if u.Dir != "" {
-			b.overlay(level, b.files(filepath.Join(u.Dir, "rootfs")), "image "+img.Name)
+		data := templateData(img, u)
+		stage, _ := b.execute(img, u, "build.Containerfile", "build.Containerfile", u.Build, data, pin)
+		if stage = strings.Trim(stage, "\n"); stage != "" {
+			stage += "\n"
 		}
-		if len(level) > 0 || u.Fragment != "" {
-			b.plugins = append(b.plugins, Level{"plugin " + u.Name, level, u.Fragment})
+		level := b.templates(img, u, data, pin)
+		rootfs, _ := fs.Sub(u.FS, "rootfs")
+		b.overlay(level, b.files(rootfs, filepath.Join(u.Dir, "rootfs")), "image "+img.Name)
+		if len(level) > 0 || u.Fragment != "" || stage != "" {
+			b.plugins = append(b.plugins, Level{"plugin " + u.Name, level, u.Fragment, stage})
 		}
 	}
 
@@ -414,7 +424,7 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 
 	layerOf := map[string]string{}
 	for _, l := range img.Layers {
-		files := b.files(filepath.Join(l.Dir, "rootfs"))
+		files := b.folder(filepath.Join(l.Dir, "rootfs"))
 		for p, e := range files {
 			if prev, ok := layerOf[p]; ok {
 				b.fail(e.src, "image %s: layers %s and %s both hold this file", img.Name, prev, l.Name)
@@ -425,25 +435,67 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 		}
 		level := Tree{}
 		b.overlay(level, files, "image "+img.Name)
-		b.layers = append(b.layers, Level{"layer " + l.Name, level, l.Fragment})
+		b.layers = append(b.layers, Level{Name: "layer " + l.Name, Tree: level, Fragment: l.Fragment})
 	}
-	b.overlay(b.tree, b.files(filepath.Join(img.Dir, "rootfs")), "image "+img.Name)
+	b.overlay(b.tree, b.folder(filepath.Join(img.Dir, "rootfs")), "image "+img.Name)
 	return b
 }
 
-func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
-	who := "plugin " + u.Name
+func templateData(img *repo.Image, u *repo.PluginUse) map[string]any {
 	apps := []any{}
 	for _, a := range img.Apps {
 		app := map[string]any{"name": a.Name, "host_port": a.HostPort}
 		maps.Copy(app, a.Plugins)
 		apps = append(apps, app)
 	}
-	data := map[string]any{
+	return map[string]any{
 		"image":    map[string]any{"name": img.Name, "address": img.Address, "data_root": img.DataRoot},
 		"settings": u.Settings,
 		"apps":     apps,
 	}
+}
+
+type failed string
+
+func (f failed) Error() string { return string(f) }
+
+// A fail call gives one failure per line of its message, at
+// the image, because the message is about the image's settings and apps.
+func (b *builder) execute(img *repo.Image, u *repo.PluginUse, p, name, text string, data any, pin func(string) (string, error)) (string, bool) {
+	t, err := template.New(name).Option("missingkey=error").Funcs(template.FuncMap{
+		"json": toJSON,
+		"pin":  func(ref string) (string, error) { return pinned(ref, pin) },
+		"fail": func(msg string) (string, error) { return "", failed(msg) },
+	}).Parse(text)
+	var rendered strings.Builder
+	if err == nil {
+		err = t.Execute(&rendered, data)
+	}
+	imageFile := filepath.Join(img.Dir, "image.yml")
+	var msg failed
+	switch {
+	case err == nil:
+		return rendered.String(), true
+	case errors.As(err, &msg):
+		if strings.Trim(string(msg), "\n") == "" {
+			b.fail(imageFile, "plugin %s: %s: fail called with no message", u.Name, p)
+		}
+		for _, l := range strings.Split(string(msg), "\n") {
+			// One line once: two files of a plugin may make the same check.
+			if f := (repo.Failure{Path: imageFile, Msg: l}); l != "" && !slices.Contains(b.fails, f) {
+				b.fails = append(b.fails, f)
+			}
+		}
+	case u.Dir == "":
+		b.fail(imageFile, "plugin %s: %s: %v", u.Name, p, err)
+	default:
+		b.fail(filepath.Join(u.Dir, p), "image %s: %v", img.Name, err)
+	}
+	return "", false
+}
+
+func (b *builder) templates(img *repo.Image, u *repo.PluginUse, data any, pin func(string) (string, error)) Tree {
+	who := "plugin " + u.Name
 	out := Tree{}
 	err := fs.WalkDir(u.FS, "templates", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -461,16 +513,11 @@ func (b *builder) templates(img *repo.Image, u *repo.PluginUse) Tree {
 			b.fail(src, "image %s: %v", img.Name, err)
 			return nil
 		}
-		t, err := template.New(dst).Option("missingkey=error").Funcs(template.FuncMap{"json": toJSON}).Parse(string(text))
-		var rendered strings.Builder
-		if err == nil {
-			err = t.Execute(&rendered, data)
-		}
-		if err != nil {
-			b.fail(src, "image %s: %v", img.Name, err)
+		rendered, ok := b.execute(img, u, p, dst, string(text), data, pin)
+		if !ok {
 			return nil
 		}
-		e := Entry{Data: []byte(rendered.String()), Mode: 0o644}
+		e := Entry{Data: []byte(rendered), Mode: 0o644}
 		if info, err := d.Info(); err == nil && info.Mode()&0o111 != 0 {
 			e.Mode = 0o755
 		}

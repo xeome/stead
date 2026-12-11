@@ -1,0 +1,3 @@
+image: edge
+hostname: edge1.example.com
+ssh_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu/XRV//HL7LRji1wEWTgC8uDU0xhYe7N7IjEX root@edge1

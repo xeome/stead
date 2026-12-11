@@ -54,16 +54,26 @@ func replace(p, old, new string) mutation {
 	}
 }
 
-func load(t *testing.T, muts ...mutation) *repo.Repo {
+func copyRepo(t *testing.T, fixture string, muts ...mutation) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/valid")); err != nil {
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/"+fixture)); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range muts {
 		m(t, dir)
 	}
-	r, fails := repo.Load(dir, "")
+	return dir
+}
+
+func load(t *testing.T, muts ...mutation) *repo.Repo {
+	t.Helper()
+	return loadRepo(t, "valid", muts...)
+}
+
+func loadRepo(t *testing.T, fixture string, muts ...mutation) *repo.Repo {
+	t.Helper()
+	r, fails := repo.Load(copyRepo(t, fixture, muts...), "")
 	if len(fails) > 0 {
 		t.Fatalf("load: %v", fails)
 	}
@@ -81,7 +91,12 @@ func fixture(t *testing.T, p string) string {
 
 func image(t *testing.T, name string, muts ...mutation) render.Tree {
 	t.Helper()
-	levels, fails := render.Image(load(t, muts...), name, pin)
+	return imageOf(t, load(t, muts...), name)
+}
+
+func imageOf(t *testing.T, r *repo.Repo, name string) render.Tree {
+	t.Helper()
+	levels, fails := render.Image(r, name, pin)
 	if len(fails) > 0 {
 		t.Fatalf("render: %v", fails)
 	}
@@ -558,11 +573,10 @@ func TestLevels(t *testing.T) {
 				t.Errorf("level %d holds %q, want only the layer's rootfs files %q", i, got, want)
 			}
 		}
-		web := r.Images["web"]
 		for i, want := range []render.Level{
-			{Name: "layer base", Fragment: filepath.Join(web.Layers[0].Dir, "Containerfile")},
+			{Name: "layer base", Fragment: fixture(t, "layers/base/Containerfile")},
 			{Name: "layer extra"},
-			{Name: "image web", Fragment: filepath.Join(web.Dir, "Containerfile")},
+			{Name: "image web", Fragment: "RUN useradd -r app\n"},
 		} {
 			if got := levels[i]; got.Name != want.Name || got.Fragment != want.Fragment {
 				t.Errorf("level %d is %q with the fragment %q, want %q with %q", i, got.Name, got.Fragment, want.Name, want.Fragment)

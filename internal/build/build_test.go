@@ -20,6 +20,7 @@ import (
 
 const (
 	y        = "images/web/apps/y.yml"
+	site     = "images/edge/apps/site.yml"
 	unitDir  = "/usr/lib/systemd/system/"
 	baseUnit = "layers/base/rootfs/usr/lib/systemd/system/"
 	install  = "[Unit]\nDescription=Hello\n\n[Service]\nExecStart=/usr/bin/true\n\n[Install]\nWantedBy=multi-user.target\n"
@@ -59,10 +60,28 @@ func link(p, target string) mutation {
 	}
 }
 
+func edited(p, old, new string) mutation {
+	return func(t *testing.T, dir string) {
+		b, err := os.ReadFile(filepath.Join(dir, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(b), old); n != 1 {
+			t.Fatalf("%s: %q found %d times", p, old, n)
+		}
+		write(p, strings.Replace(string(b), old, new, 1))(t, dir)
+	}
+}
+
 func load(t *testing.T, muts ...mutation) *repo.Repo {
 	t.Helper()
+	return loadRepo(t, "valid", muts...)
+}
+
+func loadRepo(t *testing.T, fixture string, muts ...mutation) *repo.Repo {
+	t.Helper()
 	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/valid")); err != nil {
+	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/"+fixture)); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range muts {
@@ -93,19 +112,27 @@ func read(t *testing.T, dir string, units []hostfiles.Unit, err error) context {
 
 func shared(t *testing.T, name string, l build.Labels, muts ...mutation) context {
 	t.Helper()
-	r := load(t, muts...)
+	return sharedOf(t, load(t, muts...), name, l)
+}
+
+func sharedOf(t *testing.T, r *repo.Repo, name string, l build.Labels) context {
+	t.Helper()
 	levels, fails := render.Image(r, name, pin)
 	if len(fails) > 0 {
 		t.Fatalf("render: %v", fails)
 	}
 	dir := t.TempDir()
-	units, err := build.Shared(dir, r.Images[name], levels, l, pin)
+	units, err := build.Shared(dir, r.Images[name], levels, l)
 	return read(t, dir, units, err)
 }
 
 func host(t *testing.T, name string, muts ...mutation) context {
 	t.Helper()
-	r := load(t, muts...)
+	return hostOf(t, load(t, muts...), name)
+}
+
+func hostOf(t *testing.T, r *repo.Repo, name string) context {
+	t.Helper()
 	tree, fails := render.Host(r, name)
 	if len(fails) > 0 {
 		t.Fatalf("render: %v", fails)
@@ -136,7 +163,7 @@ func (c context) reports(u hostfiles.Unit) bool { return slices.Contains(c.units
 func run(t *testing.T, script string, real bool, fakes map[string]string) (log []string, out string, code int) {
 	t.Helper()
 	bin, logFile := t.TempDir(), filepath.Join(t.TempDir(), "log")
-	for _, name := range []string{"dnf", "uname", "curl", "sha256sum", "chmod", "rm", "systemctl", "semanage", "quadlet", "systemd-analyze", "bootc", "rpm", "caddy"} {
+	for _, name := range []string{"dnf", "uname", "curl", "sha256sum", "chmod", "rm", "systemctl", "semanage", "quadlet", "systemd-analyze", "bootc", "rpm", "nginx"} {
 		body := "#!/bin/sh\necho \"" + name + " $*\" >>\"$LOG\"\n" + fakes[name] + "\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -292,7 +319,7 @@ func TestSharedLevelOrder(t *testing.T) {
 		t.Fatalf("render: %v", fails)
 	}
 	dir := t.TempDir()
-	c := read(t, dir, nil, discard(build.Shared(dir, r.Images["web"], levels[len(levels)-1:], clean, pin)))
+	c := read(t, dir, nil, discard(build.Shared(dir, r.Images["web"], levels[len(levels)-1:], clean)))
 	if !slices.Contains(c.lines(), "RUN useradd -r app") || slices.Contains(c.lines(), "RUN dnf -y install htop") {
 		t.Errorf("the build of the image's level alone does not run that level's fragment, and only it:\n%s", c.file)
 	}
@@ -504,6 +531,78 @@ func TestPluginCheckOfAppService(t *testing.T) {
 	if log, out, code := run(t, c.script(t, -3), false, map[string]string{"systemctl": missing}); code != 0 {
 		t.Errorf("exit %d after:\n%s\n%s", code, strings.Join(log, "\n"), out)
 	}
+}
+
+func TestPluginBuild(t *testing.T) {
+	r := loadRepo(t, "plugin")
+	var asked []string
+	levels, fails := render.Image(r, "edge", func(ref string) (string, error) {
+		asked = append(asked, ref)
+		return digest, nil
+	})
+	if len(fails) > 0 {
+		t.Fatalf("render: %v", fails)
+	}
+	dir := t.TempDir()
+	units, err := build.Shared(dir, r.Images["edge"], levels, clean)
+	c := read(t, dir, units, err)
+
+	t.Run("Plugin build stage comes before the final FROM", func(t *testing.T) {
+		want := "FROM docker.io/library/nginx@" + digest + " AS proxy\nRUN nginx -V 2>/build-info\nFROM quay.io/fedora/fedora-bootc:44\n"
+		if !strings.HasPrefix(c.file, want) {
+			t.Errorf("the Containerfile starts:\n%.300s\nwant:\n%s", c.file, want)
+		}
+		if !slices.Contains(asked, "docker.io/library/nginx:1.27") {
+			t.Errorf("pin was asked for %q, want docker.io/library/nginx:1.27 among them", asked)
+		}
+	})
+	t.Run("Plugin packages join the package step", func(t *testing.T) {
+		log, out, code := run(t, c.script(t, 0), false, map[string]string{"uname": "echo x86_64"})
+		if code != 0 || len(log) == 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		dnf := strings.Fields(log[0])
+		if !slices.Contains(dnf, "greenboot") || !slices.Contains(dnf, "nginx") || !slices.Contains(dnf, "nginx(abi)") {
+			t.Errorf("the first command is %q, want one dnf install of greenboot, nginx and nginx(abi)", log[0])
+		}
+	})
+	t.Run("the plugin's fragment copies from its stage after the plugin's files", func(t *testing.T) {
+		lines := c.lines()
+		files, fragment := slices.Index(lines, "ADD level-0.tar /"), slices.Index(lines, "COPY --from=proxy /build-info /usr/share/nginx/build-info")
+		if files < 0 || fragment < files {
+			t.Errorf("the fragment is not after the plugin's files:\n%s", c.file)
+		}
+	})
+	t.Run("Host build runs the plugin's build checks", func(t *testing.T) {
+		log, out, code := run(t, hostOf(t, r, "edge1").script(t, 0), true, nil)
+		if code != 0 || !slices.Contains(log, "nginx -t -q") {
+			t.Errorf("exit %d after %q, want nginx -t -q\n%s", code, log, out)
+		}
+	})
+	t.Run("Failing build check fails the host build", func(t *testing.T) {
+		_, out, code := run(t, hostOf(t, r, "edge1").script(t, 0), true, map[string]string{"nginx": "exit 1"})
+		const want = "stead: plugin proxy: build check failed: nginx -t -q"
+		if code == 0 || !slices.Contains(strings.Split(out, "\n"), want) {
+			t.Errorf("exit %d, output:\n%s\nwant a failure and the line %q", code, out, want)
+		}
+	})
+	t.Run("Build check of two commands whose first fails", func(t *testing.T) {
+		r := loadRepo(t, "plugin", edited("plugins/proxy/plugin.yml", `"nginx -t -q"`, `"false; true"`))
+		_, out, code := run(t, hostOf(t, r, "edge1").script(t, 0), true, nil)
+		const want = "stead: plugin proxy: build check failed: false; true"
+		if code == 0 || !slices.Contains(strings.Split(out, "\n"), want) {
+			t.Errorf("exit %d, output:\n%s\nwant a failure and the line %q", code, out, want)
+		}
+	})
+	t.Run("a plugin that does not ship adds no stage, package or build check", func(t *testing.T) {
+		r := loadRepo(t, "plugin", edited(site, "proxy: {server_name: site.example.com}\n", ""))
+		if c := sharedOf(t, r, "edge", clean); !strings.HasPrefix(c.file, "FROM quay.io/fedora/fedora-bootc:44\n") || strings.Contains(c.file, "nginx") {
+			t.Errorf("the Containerfile names nginx:\n%s", c.file)
+		}
+		if h := hostOf(t, r, "edge1"); strings.Contains(h.file, "nginx") {
+			t.Errorf("the host Containerfile names nginx:\n%s", h.file)
+		}
+	})
 }
 
 func TestSharedChecks(t *testing.T) {
