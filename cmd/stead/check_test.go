@@ -336,8 +336,10 @@ func TestCheck(t *testing.T) {
 			[]string{"images/web/image.yml:6: imports: no layer named nope"}},
 		{"public is not true or false", []mutation{replace(web, "public: true", "public: maybe")},
 			[]string{`images/web/image.yml:9: public: want true or false, got "maybe"`}},
-		{"Network that is not a subnet", []mutation{replace(web, "10.89.0.0/24", "10.89.0.1/24")},
-			[]string{"images/web/image.yml:10: network: not a subnet: 10.89.0.1/24"}},
+		{"Subnet with host bits set", []mutation{replace(web, "10.89.0.0/24", "10.89.0.1/24")},
+			[]string{"images/web/image.yml:10: subnet: not a subnet: 10.89.0.1/24"}},
+		{"image.yml network key", []mutation{replace(web, "subnet:", "network:")},
+			[]string{"images/web/image.yml:10: network: unknown key"}},
 
 		// host-yml
 		{"host.yml without hostname", []mutation{remove("hosts/db1/secrets"), write(db1, "image: db\n")},

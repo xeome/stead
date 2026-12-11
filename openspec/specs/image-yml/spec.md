@@ -1,11 +1,11 @@
 # image-yml Specification
 
 ## Purpose
-images/<name>/image.yml defines one shared host image: where it is pushed, its Fedora major, its update time, where apps keep data, the layers it imports, its plugins and its network.
+images/<name>/image.yml defines one shared host image: where it is pushed, its Fedora major, its update time, where apps keep data, the layers it imports, its plugins and the subnet of its shared network.
 
 ## Requirements
 ### Requirement: image.yml keys
-`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings; Caddy's settings are checked as the caddy spec states, and a local plugin's settings are read only by its templates), `public` (optional true or false) and `network` (optional).
+`image.yml` SHALL hold `address` (required), `fedora` (required whole number), `update` (optional systemd OnCalendar string), `data_root` (optional), `imports` (optional flat list), `plugins` (optional map of plugin name to settings; Caddy's settings are checked as the caddy spec states, and a local plugin's settings are read only by its templates), `public` (optional true or false) and `subnet` (optional).
 
 #### Scenario: image.yml without fedora
 - **WHEN** `images/db/image.yml` holds only `address: registry.example.com/stead/db`
@@ -62,9 +62,9 @@ Each `imports` entry SHALL name a folder under `layers/`.
 - **WHEN** line 9 of `images/web/image.yml` is `public: maybe`
 - **THEN** stead prints `images/web/image.yml:9: public: want true or false, got "maybe"` and exits 1
 
-### Requirement: Network is a subnet
-`network` SHALL be an IP subnet in CIDR form with no host bits set, such as `10.89.0.0/24`.
+### Requirement: Subnet in CIDR form
+`subnet` SHALL be an IP subnet in CIDR form with no host bits set, such as `10.89.0.0/24`.
 
-#### Scenario: Network that is not a subnet
-- **WHEN** line 10 of `images/web/image.yml` is `network: 10.89.0.1/24`
-- **THEN** stead prints `images/web/image.yml:10: network: not a subnet: 10.89.0.1/24` and exits 1
+#### Scenario: Subnet with host bits set
+- **WHEN** line 10 of `images/web/image.yml` is `subnet: 10.89.0.1/24`
+- **THEN** stead prints `images/web/image.yml:10: subnet: not a subnet: 10.89.0.1/24` and exits 1

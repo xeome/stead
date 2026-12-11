@@ -7,4 +7,4 @@ imports:
 plugins:
   ntfy: {topic: example}
 public: true
-network: 10.89.0.0/24
+subnet: 10.89.0.0/24

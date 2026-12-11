@@ -68,10 +68,10 @@ A `data[/sub]:path[:ro]` volume SHALL mount `<data_root>/<app>[/sub]` with the o
 - **THEN** `site.container` holds `Volume=/var/lib/appdata/site/uploads:/uploads:idmap`, `Volume=/var/lib/appdata/site:/all:ro,idmap`, `Volume=/usr/share/stead/apps/site/conf.txt:/etc/site/conf.txt:ro` and `Volume=/srv/media:/media:ro`, and the image holds `/usr/share/stead/apps/site/conf.txt`
 
 ### Requirement: Network
-Every image SHALL hold `stead.network` with `NetworkName=stead`, `InterfaceName=stead0` and `NetworkDeleteOnStop=true`, and `Subnet=` when `image.yml` sets `network`. Every network unit SHALL hold `NetworkDeleteOnStop=true`, so that a changed unit reaches a host on its next boot: Podman keeps a network that exists as it is. An app with no `network` key SHALL join it with `Network=stead.network`. On a pod the `Network=` line SHALL be on the pod unit only.
+Every image SHALL hold `stead.network` with `NetworkName=stead`, `InterfaceName=stead0` and `NetworkDeleteOnStop=true`, and `Subnet=` when `image.yml` sets `subnet`. Every network unit SHALL hold `NetworkDeleteOnStop=true`, so that a changed unit reaches a host on its next boot: Podman keeps a network that exists as it is. An app with no `network` key SHALL join it with `Network=stead.network`. On a pod the `Network=` line SHALL be on the pod unit only.
 
 #### Scenario: App on the shared network
-- **WHEN** image `web` sets `network: 10.89.0.0/24` and its app `y` has no `network` key
+- **WHEN** image `web` sets `subnet: 10.89.0.0/24` and its app `y` has no `network` key
 - **THEN** `stead.network` holds `InterfaceName=stead0`, `NetworkDeleteOnStop=true` and `Subnet=10.89.0.0/24` and no `[Unit]` section, and `y.container` holds `Network=stead.network`
 
 ### Requirement: Own network
