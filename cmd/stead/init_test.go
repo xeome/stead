@@ -142,6 +142,18 @@ func TestInit(t *testing.T) {
 		}
 	})
 
+	t.Run("Init prints its files and the next step", func(t *testing.T) {
+		r := runInit(t, nil)
+		want := "wrote " + filepath.Join(r.dir, "stead.yml") + "\n" +
+			"wrote " + filepath.Join(r.dir, ".github/workflows/build.yml") + "\n" +
+			"wrote " + filepath.Join(r.dir, ".github/workflows/scan.yml") + "\n" +
+			"made the age key " + r.keyFile + "; editing secrets needs sops 3.12 or newer\n" +
+			"next: add images/<name>/image.yml and hosts/<name>/host.yml, then run stead check\n"
+		if r.code != 0 || r.stdout != want || !strings.Contains(r.stderr, "-dev build") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, stdout %q and the -dev warning on stderr", r.code, r.stdout, r.stderr, want)
+		}
+	})
+
 	t.Run("Init without CI", func(t *testing.T) {
 		r := runInit(t, nil, "--no-ci")
 		if r.code != 0 || !slices.Equal(r.names(t), []string{"stead.yml"}) {

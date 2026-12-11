@@ -1,12 +1,13 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,24 +18,28 @@ import (
 	"github.com/xeome/stead/internal/repo"
 )
 
-func buildImages(names []string, only string) (*repo.Repo, int) {
+func buildCmd(fs *flag.FlagSet, args []string) error {
+	_ = fs.Parse(args)
+	_, err := buildImages(fs.Args(), "")
+	return err
+}
+
+func buildImages(names []string, only string) (*repo.Repo, error) {
 	const dir = "."
 	src, revision, err := source(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "stead:", err)
-		return nil, 1
+		return nil, err
 	}
 	if src != dir {
 		defer os.RemoveAll(src)
 	}
 	r, ok := load(src, dir)
 	if !ok {
-		return nil, 1
+		return nil, errReported
 	}
 	if only != "" {
 		if r.Hosts[only] == nil {
-			fmt.Fprintln(os.Stderr, "stead: no host named", only)
-			return nil, 1
+			return nil, fmt.Errorf("no host named %s", only)
 		}
 		names = []string{r.Hosts[only].Image}
 	}
@@ -43,40 +48,32 @@ func buildImages(names []string, only string) (*repo.Repo, int) {
 	}
 	for _, n := range names {
 		if r.Images[n] == nil {
-			fmt.Fprintln(os.Stderr, "stead: no image named", n)
-			return nil, 1
+			return nil, fmt.Errorf("no image named %s", n)
 		}
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
 	if _, err := exec.LookPath("skopeo"); err != nil {
-		fmt.Fprintln(os.Stderr, "stead: skopeo is not on PATH, and stead build pins the app images with it")
-		return nil, 1
+		return nil, errors.New("skopeo is not on PATH, and stead build pins the app images with it")
 	}
 	cmd := exec.Command("podman", "version", "--format", "{{.Client.Version}}")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "stead: podman version:", err)
-		return nil, 1
+		return nil, fmt.Errorf("podman version: %w", err)
 	}
 	if v := strings.TrimSpace(string(out)); podmanTooOld(v) {
-		fmt.Fprintf(os.Stderr, "stead: podman %s is too old; stead needs podman 5.1.0 or newer\n", v)
-		return nil, 1
+		return nil, fmt.Errorf("podman %s is too old; stead needs podman 5.1.0 or newer", v)
 	}
 	l := build.Labels{Revision: revision}
-	var settings []debug.BuildSetting
-	if info, ok := debug.ReadBuildInfo(); ok {
-		settings = info.Settings
-	}
-	l.CLIRevision, l.CLIModified = cliRevision(commit, version, settings)
-	code := 0
+	l.CLIRevision, l.CLIModified = cliBuild()
+	err = nil
 	for _, n := range names {
 		if !buildImage(r, n, l, src, dir, only) {
-			code = 1
+			err = errReported
 		}
 	}
-	return r, code
+	return r, err
 }
 
 // podmanTooOld reports a podman before 5.1.0, whose heredoc parser blanks every shell variable that is not an ARG or ENV in an unquoted RUN <<EOF.

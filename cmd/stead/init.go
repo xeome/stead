@@ -22,8 +22,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      # The schedule checks out the default branch. If release_branch in stead.yml
-      # names another branch, add with: ref: <that branch> to this step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: xeome/stead@v%s
 `
@@ -41,26 +39,17 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
-      # The schedule checks out the default branch. If release_branch in stead.yml
-      # names another branch, add with: ref: <that branch> to this step, so the
-      # scan reads the images and hosts that branch releases.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: xeome/stead@v%s
         with:
           scan: true
 `
 
-func initRepo(args []string) int {
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
+func initRepo(fs *flag.FlagSet, args []string) error {
 	noCI := fs.Bool("no-ci", false, "write no GitHub workflows")
-	_ = fs.Parse(args)
-	if fs.NArg() > 1 {
-		flag.Usage()
-		return 2
-	}
-	dir := "."
-	if fs.NArg() > 0 {
-		dir = fs.Arg(0)
+	dir, err := dirArg(fs, args)
+	if err != nil {
+		return err
 	}
 	// stead.yml must match the release the user installs next.
 	v := strings.TrimSuffix(version, "-dev")
@@ -81,12 +70,11 @@ func initRepo(args []string) int {
 		}
 	}
 	if exists {
-		return 1
+		return errReported
 	}
 	keys, made, err := editorKeys()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "stead:", err)
-		return 1
+		return err
 	}
 	files["stead.yml"] = "version: " + v + "\neditor_keys:\n  - " + strings.Join(keys, "\n  - ") + "\n"
 	for _, p := range order {
@@ -95,18 +83,19 @@ func initRepo(args []string) int {
 			continue
 		}
 		if err := createFile(filepath.Join(dir, p), content); err != nil {
-			fmt.Fprintln(os.Stderr, "stead:", err)
-			return 1
+			return err
 		}
+		fmt.Println("wrote", filepath.Join(dir, p))
 	}
 	if made != "" {
 		// age-keygen 1.4 makes a post-quantum key, which older sops cannot use.
 		fmt.Printf("made the age key %s; editing secrets needs sops 3.12 or newer\n", made)
 	}
 	if !*noCI && v != version {
-		fmt.Printf("stead %s is a -dev build: the workflows use xeome/stead@v%s, which fails until that release exists\n", version, v)
+		fmt.Fprintf(os.Stderr, "stead %s is a -dev build: the workflows use xeome/stead@v%s, which fails until that release exists\n", version, v)
 	}
-	return 0
+	fmt.Println("next: add images/<name>/image.yml and hosts/<name>/host.yml, then run stead check")
+	return nil
 }
 
 func editorKeys() (keys []string, made string, err error) {

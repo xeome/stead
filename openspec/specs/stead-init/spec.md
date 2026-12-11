@@ -38,3 +38,10 @@ Before it reads or makes a key, init SHALL check each file it would write, print
 #### Scenario: Init refuses an existing repo
 - **WHEN** the folder holds `stead.yml` and `.github/workflows/scan.yml`, and the user runs `stead init`
 - **THEN** stead names both files, makes no key, writes no `build.yml` and exits 1
+
+### Requirement: Init says what it wrote
+After it writes the repo, `stead init` SHALL print `wrote <path>` for each file it wrote, and last `next: add images/<name>/image.yml and hosts/<name>/host.yml, then run stead check`. The line that says the workflows fail until the release exists SHALL go to stderr.
+
+#### Scenario: Init prints its files and the next step
+- **WHEN** stead 0.1.0-dev runs `stead init repo` on the empty folder `repo`
+- **THEN** stdout holds `wrote repo/stead.yml`, `wrote repo/.github/workflows/build.yml` and `wrote repo/.github/workflows/scan.yml`, and ends with `next: add images/<name>/image.yml and hosts/<name>/host.yml, then run stead check`, stderr says that the workflows fail until stead 0.1.0 exists, and stead exits 0

@@ -330,9 +330,10 @@ func TestCheckFix(t *testing.T) {
 		host, a, b := k.hostKey("host"), k.editorKey("a"), k.editorKey("b")
 		dir := k.repo(host, a, b)
 		k.encrypt(dir, host, a)
-		out, code := k.stead(dir, append(k.as("a"), "PATH="+t.TempDir()), "check", "--fix")
-		if code != 1 || len(out) != 1 || !strings.Contains(out[0], "sops") {
-			t.Errorf("exit %d, stdout %q; want exit 1 and one line naming sops", code, out)
+		out, stderr, code := runIn(t, devBin, dir, append(k.as("a"), "PATH="+t.TempDir()), "check", "--fix")
+		lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+		if code != 1 || out != "" || len(lines) != 1 || !strings.HasPrefix(lines[0], "stead: ") || !strings.Contains(lines[0], "sops") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, no stdout and one stderr line naming sops", code, out, stderr)
 		}
 	})
 }

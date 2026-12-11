@@ -668,15 +668,16 @@ func TestCheckVersion(t *testing.T) {
 }
 
 func TestCheckFixAfterTheFolder(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/valid")); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command(devBin, "check", dir, "--fix").Output()
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) || ee.ExitCode() != 2 || len(out) != 0 {
-		t.Errorf("err %v, stdout %q; want exit 2 and the usage on stderr", err, out)
-	}
+	t.Run("Fix after the folder", func(t *testing.T) {
+		k := newKit(t)
+		host, a, b := k.hostKey("host"), k.editorKey("a"), k.editorKey("b")
+		dir := k.repo(host, a, b)
+		k.encrypt(dir, host, a)
+		out, code := k.stead(dir, k.as("a"), "check", ".", "--fix")
+		if got, want := k.recipients(filepath.Join(dir, sopsSite)), sorted(host, a, b); code != 0 || out != nil || !slices.Equal(got, want) {
+			t.Errorf("exit %d, stdout %q, recipients %q; want exit 0, no stdout and %q", code, out, got, want)
+		}
+	})
 }
 
 func TestCheckRepoPathNotAFolder(t *testing.T) {

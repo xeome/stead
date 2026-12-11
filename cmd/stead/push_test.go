@@ -153,6 +153,18 @@ func TestPush(t *testing.T) {
 		}
 	})
 
+	t.Run("Release tip of a release branch", func(t *testing.T) {
+		b := pushSetup(t, "", replace("stead.yml", "release_branch: main", "release_branch: rel"))
+		git(t, b.dir, "checkout", "-q", "-b", "rel")
+		rel := commitFile(t, b.dir, "notes.txt")
+		git(t, b.dir, "push", "-q", "origin", "rel")
+		git(t, b.dir, "checkout", "-q", "main")
+		r := runStead(t, devBin, b, []string{"release-tip"}, nil)
+		if want := []string{rel, ""}; r.code != 0 || !slices.Equal(r.stdout, want) {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0 and stdout %q", r.code, r.stdout, r.stderr, want)
+		}
+	})
+
 	t.Run("Release branch from origin's HEAD", func(t *testing.T) {
 		b := pushSetup(t, "", replace("stead.yml", "release_branch: main\n", ""))
 		main := git(t, b.dir, "rev-parse", "HEAD")

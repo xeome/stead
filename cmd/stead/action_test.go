@@ -62,7 +62,7 @@ func runAction(t *testing.T, b built, env ...string) built {
 	write(grype, fakeGrype)(t, "/")
 	chmodX(t, grype)
 	write(filepath.Join(b.out, "run"), "[Container]\nImage="+appImage+"\n")(t, "/")
-	return runStead(t, script, b, nil, append([]string{"RUNNER_TEMP=" + t.TempDir(), "STEAD_USERNAME=u", "STEAD_PASSWORD=p",
+	return runStead(t, script, b, nil, append([]string{"RUNNER_TEMP=" + t.TempDir(), "GITHUB_EVENT_NAME=", "GITHUB_REF_NAME=", "STEAD_DEFAULT_BRANCH=", "STEAD_USERNAME=u", "STEAD_PASSWORD=p",
 		"STEAD_GRYPE=" + grype, "GRYPE_FAIL=no such image", "KEV=no such image", "KEV2=no such image"}, env...))
 }
 
@@ -172,6 +172,54 @@ func TestAction(t *testing.T) {
 		b := runAction(t, built{dir: copyValid(t, remove("hosts/db1")), out: t.TempDir()}, "STEAD_SCAN=true")
 		if b.code != 0 || !slices.Equal(b.lines(t, "grype.log"), scanned[2:]) {
 			t.Errorf("exit %d, grype ran on %q; want exit 0 and %q", b.code, b.lines(t, "grype.log"), scanned[2:])
+		}
+	})
+
+	moved := func(t *testing.T) built {
+		b := pushRepo(t, replace("stead.yml", "release_branch: main", "release_branch: rel"))
+		git(t, b.dir, "checkout", "-q", "-b", "rel")
+		for _, i := range []string{"db", "web"} {
+			replace("images/"+i+"/image.yml", "registry.example.com", "other.example.com")(t, b.dir)
+		}
+		commitNext(t, b.dir, "-a")
+		git(t, b.dir, "push", "-q", "origin", "rel")
+		git(t, b.dir, "checkout", "-q", "main")
+		return b
+	}
+	otherLogin := []string{"login", "--username", "u", "--password-stdin", "other.example.com"}
+
+	t.Run("Scheduled build reads the release branch", func(t *testing.T) {
+		b := runAction(t, moved(t), "STEAD_SCAN=false", "GITHUB_EVENT_NAME=schedule")
+		if !slices.ContainsFunc(b.podman, func(c []string) bool { return slices.Equal(c, otherLogin) }) ||
+			!slices.ContainsFunc(b.pushes(), func(p []string) bool { return p[len(p)-1] == "other.example.com/stead/web:web1-test" }) {
+			t.Errorf("podman calls %q; want %q and a push of other.example.com/stead/web:web1-test\n%s", b.podman, otherLogin, strings.Join(b.stderr, "\n"))
+		}
+	})
+
+	t.Run("Scheduled scan reads the release branch", func(t *testing.T) {
+		b := runAction(t, moved(t), "STEAD_SCAN=true", "GITHUB_EVENT_NAME=schedule")
+		scans := b.lines(t, "grype.log")
+		authority := len(scans) == 4
+		for _, l := range scans {
+			authority = authority && strings.Fields(l)[1] == "other.example.com"
+		}
+		if b.code != 0 || !authority || !slices.ContainsFunc(b.podman, func(c []string) bool { return slices.Equal(c, otherLogin) }) {
+			t.Errorf("exit %d, grype ran on %q, podman calls %q; want exit 0, four scans with authority other.example.com and %q\n%s", b.code, scans, b.podman, otherLogin, strings.Join(b.stderr, "\n"))
+		}
+	})
+
+	t.Run("manual run on the default branch reads the release branch", func(t *testing.T) {
+		b := runAction(t, moved(t), "STEAD_SCAN=false", "GITHUB_EVENT_NAME=workflow_dispatch", "GITHUB_REF_NAME=main", "STEAD_DEFAULT_BRANCH=main")
+		if !slices.ContainsFunc(b.podman, func(c []string) bool { return slices.Equal(c, otherLogin) }) ||
+			!slices.ContainsFunc(b.pushes(), func(p []string) bool { return p[len(p)-1] == "other.example.com/stead/web:web1-test" }) {
+			t.Errorf("podman calls %q; want %q and a push of other.example.com/stead/web:web1-test\n%s", b.podman, otherLogin, strings.Join(b.stderr, "\n"))
+		}
+	})
+
+	t.Run("manual run on another branch keeps its commit", func(t *testing.T) {
+		b := runAction(t, moved(t), "STEAD_SCAN=false", "GITHUB_EVENT_NAME=workflow_dispatch", "GITHUB_REF_NAME=main", "STEAD_DEFAULT_BRANCH=trunk")
+		if !slices.ContainsFunc(b.podman, func(c []string) bool { return slices.Equal(c, login) }) {
+			t.Errorf("podman calls %q hold no %q\n%s", b.podman, login, strings.Join(b.stderr, "\n"))
 		}
 	})
 

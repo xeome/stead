@@ -30,8 +30,8 @@ jobs:
       - name: Snapshot holds both archives, checksums and the source version
         run: |
           ls dist/stead_*_linux_amd64.tar.gz dist/stead_*_linux_arm64.tar.gz dist/checksums.txt
-          src=$(go run ./cmd/stead version)
-          bin=$(dist/stead_linux_amd64_v1/stead version)
+          src=$(go run ./cmd/stead version | head -n 1)
+          bin=$(dist/stead_linux_amd64_v1/stead version | head -n 1)
           if [ "$bin" != "$src" ]; then
             echo "::error::snapshot binary prints $bin, source states $src"
             exit 1

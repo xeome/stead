@@ -85,3 +85,10 @@ For each host it pushes, stead SHALL print one line `<host> <digest>` on stdout.
 #### Scenario: Host with no image
 - **WHEN** `registry.example.com/stead/web:web1` does not exist, and the image of `web1-test` was built from the tip
 - **THEN** `stead push web` prints `stead: web1: not pushed: …`, pushes the image of `web1-test`, prints `web1-test sha256:…` and exits 1
+
+### Requirement: Release tip
+`stead release-tip` SHALL print the commit that `stead push` compares images against, the tip of the release branch on origin read as `stead push` reads it, and exit 0.
+
+#### Scenario: Release tip of a release branch
+- **WHEN** `stead.yml` at the tip of `main` has `release_branch: rel`, the tip of `rel` on origin is commit `b2`, and the checkout is on `main`
+- **THEN** `stead release-tip` prints `b2` and exits 0

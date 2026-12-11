@@ -71,15 +71,43 @@ A YAML file SHALL hold one document. A second document that holds anything but n
 - **THEN** stead prints a warning to stderr, prints nothing to stdout and exits 0
 
 ### Requirement: CLI version
-`stead version` SHALL print the version that the stead source states, such as `0.1.0` at the tag `v0.1.0` and `0.1.0-dev` at a commit after the last release, or the value set at build time when there is one. Every way of building stead prints the same version for the same commit. A CLI built with no VCS information whose version has no `-dev` suffix SHALL label its images with `stead.cli.revision` `v<version>` and `stead.cli.modified` `false`.
+`stead version` and `stead --version` SHALL print two lines. Line 1 SHALL be the version that the stead source states, such as `0.1.0` at the tag `v0.1.0`, or the value set at build time, the same for every build of a commit. Line 2 SHALL be `revision <revision>, modified <true or false>`, the values of the image labels `stead.cli.revision` and `stead.cli.modified`. A build with no VCS information and no `-dev` suffix SHALL use `v<version>` and `false`.
 
 #### Scenario: Version of a go install of a release
 - **WHEN** stead is built by `go install` at tag `v0.1.0`, which records no VCS information, and builds an image
-- **THEN** `stead version` prints `0.1.0`, and the image has the labels `stead.cli.revision="v0.1.0"` and `stead.cli.modified="false"`
+- **THEN** `stead version` prints `0.1.0` and then `revision v0.1.0, modified false`, and the image has the labels `stead.cli.revision="v0.1.0"` and `stead.cli.modified="false"`
 
 #### Scenario: Version of a checkout build
-- **WHEN** stead is built from a checkout of a commit after the last release, whose source states `0.1.0-dev`
-- **THEN** `stead version` prints `0.1.0-dev`
+- **WHEN** stead is built from a checkout of commit `3f47e39…` after the last release, whose source states `0.1.0-dev`
+- **THEN** line 1 of `stead version` is `0.1.0-dev`, line 2 is `revision 3f47e39…, modified false`, and `stead --version` prints the same two lines
+
+### Requirement: CLI usage
+`stead help` SHALL list every command with its arguments and exit 0, and `stead help <command>` SHALL print the usage of that command. `stead <command> -h` SHALL print the same usage to stderr, print nothing to stdout, run no other program, write no file and exit 0.
+
+#### Scenario: Help for one command
+- **WHEN** the user runs `stead build -h` in a folder that is not a stead repo
+- **THEN** stead prints `usage: stead build [image...]` and the summary of the command to stderr, runs neither git nor podman, and exits 0
+
+### Requirement: Usage errors exit 2
+A command given arguments that its usage does not allow SHALL print its usage to stderr and exit 2.
+
+#### Scenario: Install with no host
+- **WHEN** the user runs `stead install`
+- **THEN** stead prints `usage: stead install <host>` and the summary of the command to stderr, prints nothing to stdout and exits 2
+
+### Requirement: Flag after the folder
+`stead check` and `stead init` SHALL read their flags both before and after the folder argument.
+
+#### Scenario: Fix after the folder
+- **WHEN** `stead.yml` lists editor keys A and B, `hosts/web1-test/secrets/site.env.sops` is encrypted to the host key and A, and the holder of A runs `stead check . --fix`
+- **THEN** the file is encrypted to the host key, A and B, and stead prints nothing to stdout and exits 0
+
+### Requirement: Errors on stderr
+A stead command SHALL print an error that stops it once, to stderr, as `stead: <message>`, and exit 1. Report lines, such as `<file>:<line>: <message>` failures and the notes of `--fix`, SHALL go to stdout.
+
+#### Scenario: Fix without sops
+- **WHEN** sops is not on PATH and the user runs `stead check --fix` on a repo whose secret file lacks editor key B
+- **THEN** stead prints one line on stderr, `stead: ` and a message that names sops, prints nothing to stdout and exits 1
 
 ### Requirement: Secret recipients
 Each sops file in `hosts/<host>/secrets/` SHALL be encrypted to exactly the host's `ssh_host_key` and the `editor_keys` of `stead.yml`, read from the file's plaintext sops metadata alone, an SSH key compared without its comment. A missing recipient SHALL fail as `<file>: missing recipient <key>`, an extra one at its line as `<file>:<line>: extra recipient <key>`. The check SHALL run only when the host's `host.yml` and `stead.yml` pass.

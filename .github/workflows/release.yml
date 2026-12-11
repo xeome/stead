@@ -26,7 +26,7 @@ jobs:
           check-latest: true
       - name: Source version matches the tag ("Tag that does not match the source")
         run: |
-          v=$(go run ./cmd/stead version)
+          v=$(go run ./cmd/stead version | head -n 1)
           if [ "$v" != "${GITHUB_REF_NAME#v}" ]; then
             echo "::error::tag $GITHUB_REF_NAME does not match the source version $v"
             exit 1

@@ -28,6 +28,19 @@ registry() {
 	esac
 }
 
+bin=$tmp/stead
+# The CLI is built outside the checkout, which must stay clean for stead push.
+(cd "$src" && go build -o "$bin" ./cmd/stead)
+
+# A schedule, and a manual run started on the default branch, check out the
+# default branch, so move to the tip of the release branch, which stead push
+# compares against, before reading any file.
+if [ "${GITHUB_EVENT_NAME:-}" = schedule ] ||
+	{ [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${GITHUB_REF_NAME:-}" = "${STEAD_DEFAULT_BRANCH:-}" ]; }; then
+	tip=$("$bin" release-tip)
+	git checkout -q --detach "$tip"
+fi
+
 # One yq call per file, because a yq given several files may print --- between them.
 declare -A address
 hosts=()
@@ -51,10 +64,7 @@ login() {
 }
 
 if [ "${STEAD_SCAN:-false}" != true ]; then
-	bin=$tmp/stead
-	# The CLI is built outside the checkout, which must stay clean for stead push.
-	(cd "$src" && go build -o "$bin" ./cmd/stead)
-	v=$("$bin" version)
+	v=$("$bin" version | head -n 1)
 	case $v in
 	*-dev) echo "stead $v is a -dev build from a SHA pin: push refuses non-test hosts" ;;
 	esac

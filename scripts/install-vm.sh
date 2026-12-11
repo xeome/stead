@@ -107,7 +107,7 @@ key=$(ssh-keyscan -p "$port" -t ed25519 127.0.0.1 2>/dev/null | grep -v '^#' | c
 
 repo=$tmp/repo
 mkdir -p "$repo"/images/app/{apps,rootfs/etc/containers/registries.conf.d,rootfs/usr/share/vm} "$repo"/hosts/h1/secrets
-v=$("$tmp/stead" version)
+v=$("$tmp/stead" version | head -n 1)
 printf 'version: %s\neditor_keys:\n  - %s\n' "${v%-dev}" "$editor" >"$repo/stead.yml"
 printf 'address: %s/stead/app\nfedora: 44\nplugins:\n  caddy: {version: 2.10.2}\n' "$reg" >"$repo/images/app/image.yml"
 # The app is a registry, which answers 200 on / at port 5000. The site address

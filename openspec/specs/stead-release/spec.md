@@ -9,7 +9,7 @@ A tag `v<version>` on a commit whose source states `<version>` SHALL publish `st
 
 #### Scenario: Release of a tag that matches the source
 - **WHEN** the owner pushes tag `v1.2.3` on a commit whose source states `1.2.3`
-- **THEN** the GitHub release `v1.2.3` holds `stead_1.2.3_linux_amd64.tar.gz`, `stead_1.2.3_linux_arm64.tar.gz` and `checksums.txt`, and the binary in each archive prints `1.2.3` for `stead version`
+- **THEN** the GitHub release `v1.2.3` holds `stead_1.2.3_linux_amd64.tar.gz`, `stead_1.2.3_linux_arm64.tar.gz` and `checksums.txt`, and the binary in each archive prints `1.2.3` on the first line of `stead version`
 
 #### Scenario: Tag that does not match the source
 - **WHEN** the owner pushes tag `v0.1.3` on a commit whose source states `0.1.2`

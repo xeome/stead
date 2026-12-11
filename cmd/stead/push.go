@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -16,20 +17,19 @@ import (
 	"github.com/xeome/stead/internal/repo"
 )
 
-func push(args []string) int {
+func push(fs *flag.FlagSet, args []string) error {
+	_ = fs.Parse(args)
 	r, ok := load(".", ".")
 	if !ok {
-		return 1
+		return errReported
 	}
-	hosts, err := pushHosts(r, args)
+	hosts, err := pushHosts(r, fs.Args())
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "stead:", err)
-		return 1
+		return err
 	}
 	branch, tip, err := releaseTip()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "stead:", err)
-		return 1
+		return err
 	}
 	return pushTo(r, hosts, branch, tip)
 }
@@ -58,18 +58,18 @@ func pushHosts(r *repo.Repo, args []string) ([]string, error) {
 	return slices.Compact(slices.Sorted(slices.Values(args[1:]))), nil
 }
 
-func pushTo(r *repo.Repo, hosts []string, branch, tip string) int {
-	code := 0
+func pushTo(r *repo.Repo, hosts []string, branch, tip string) error {
+	var err error
 	for _, h := range hosts {
 		digest, why := pushHost(h, r.Images[r.Hosts[h].Image].Address+":"+h, branch, tip)
 		if why != "" {
 			fmt.Fprintf(os.Stderr, "stead: %s: not pushed: %s\n", h, why)
-			code = 1
+			err = errReported
 			continue
 		}
 		fmt.Println(h, digest)
 	}
-	return code
+	return err
 }
 
 // releaseTip reads release_branch from stead.yml at the tip of origin's default branch,
@@ -196,22 +196,28 @@ func testHost(tip, host string) bool {
 	return yaml.Unmarshal(out, &f) == nil && f.TestHost
 }
 
-func install(host string) int {
+func install(fs *flag.FlagSet, args []string) error {
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return errUsage
+	}
+	host := fs.Arg(0)
 	branch, tip, err := releaseTip()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "stead:", err)
-		return 1
+		return err
 	}
 	// Refuse before the build, which takes minutes, what push would refuse after it.
 	if !testHost(tip, host) {
 		if why := differsFromTip("HEAD", tip, branch); why != "" {
-			fmt.Fprintf(os.Stderr, "stead: %s: not installed: %s\n", host, why)
-			return 1
+			return fmt.Errorf("%s: not installed: %s", host, why)
 		}
 	}
-	r, code := buildImages(nil, host)
-	if code != 0 || pushTo(r, []string{host}, branch, tip) != 0 {
-		return 1
+	r, err := buildImages(nil, host)
+	if err != nil {
+		return err
+	}
+	if err := pushTo(r, []string{host}, branch, tip); err != nil {
+		return err
 	}
 	h := r.Hosts[host]
 	img := r.Images[h.Image]
@@ -253,5 +259,5 @@ func install(host string) int {
 	for i, s := range steps {
 		fmt.Printf("%d. %s\n", i+1, s)
 	}
-	return 0
+	return nil
 }
