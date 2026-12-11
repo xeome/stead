@@ -11,9 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
-
-	"github.com/xeome/stead/internal/hostfiles"
 	"github.com/xeome/stead/internal/repo"
 )
 
@@ -93,20 +90,18 @@ func releaseTip() (branch, tip string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	var s struct {
-		ReleaseBranch string `yaml:"release_branch"`
-	}
+	var rel string
 	// The ./ makes the path relative to the stead repo, which can be a folder of the git repo.
 	if y, err := exec.Command("git", "show", tip+":./stead.yml").Output(); err == nil {
-		if err := yaml.Unmarshal(y, &s); err != nil {
+		if rel, err = repo.ReleaseBranch(y); err != nil {
 			return "", "", fmt.Errorf("stead.yml at the tip of %s on origin: %w", def, err)
 		}
 	}
-	if s.ReleaseBranch == "" || s.ReleaseBranch == def {
+	if rel == "" || rel == def {
 		return def, tip, nil
 	}
-	tip, err = fetchTip(s.ReleaseBranch, "refs/stead/release")
-	return s.ReleaseBranch, tip, err
+	tip, err = fetchTip(rel, "refs/stead/release")
+	return rel, tip, err
 }
 
 // The full refspec keeps a tag named like the branch from taking its place.
@@ -190,10 +185,7 @@ func testHost(tip, host string) bool {
 	if err != nil {
 		return false
 	}
-	var f struct {
-		TestHost bool `yaml:"test_host"`
-	}
-	return yaml.Unmarshal(out, &f) == nil && f.TestHost
+	return repo.TestHost(out)
 }
 
 func install(fs *flag.FlagSet, args []string) error {
@@ -225,9 +217,10 @@ func install(fs *flag.FlagSet, args []string) error {
 	var steps []string
 	authfile := ""
 	if !img.Public {
+		registry, _ := repo.Registry(img.Address)
 		authfile = " --authfile /etc/ostree/auth.json"
 		steps = append(steps, "Log in to the registry. podman asks for the username and the password. bootc reads the login from this file for the app images:\n"+
-			"    podman login --authfile /etc/ostree/auth.json "+hostfiles.Registry(img.Address))
+			"    podman login --authfile /etc/ostree/auth.json "+registry)
 	}
 	// The secrets are encrypted to ssh_host_key and step 3 keeps this machine's key, so another key boots a host that cannot read its secrets.
 	stops, check := "So it stops unless /root/.ssh/authorized_keys holds a key without command=:\n", "    if"

@@ -223,6 +223,25 @@ func TestAction(t *testing.T) {
 		}
 	})
 
+	for _, c := range []struct{ web, registry string }{
+		{"registry.example.com/stead/web", "registry.example.com"},
+		{"registry.example.com:5000/stead/web", "registry.example.com:5000"},
+		{"localhost:5000/stead/web", "localhost:5000"},
+		{"localhost/stead/web", "localhost"},
+		{"ghcr.io/x/web", "ghcr.io"},
+	} {
+		t.Run("login registry of "+c.web, func(t *testing.T) {
+			db := strings.TrimSuffix(c.web, "/web") + "/db"
+			b := runAction(t, built{dir: copyValid(t,
+				replace("images/web/image.yml", "address: registry.example.com/stead/web", "address: "+c.web),
+				replace("images/db/image.yml", "address: registry.example.com/stead/db", "address: "+db)), out: t.TempDir()}, "STEAD_SCAN=true")
+			want := []string{"login", "--username", "u", "--password-stdin", c.registry}
+			if !slices.ContainsFunc(b.podman, func(p []string) bool { return slices.Equal(p, want) }) {
+				t.Errorf("podman calls %q hold no %q\n%s", b.podman, want, strings.Join(b.stderr, "\n"))
+			}
+		})
+	}
+
 	t.Run("images in two registries", func(t *testing.T) {
 		b := runAction(t, built{dir: copyValid(t, replace("images/db/image.yml", "registry.example.com", "other.example.com")), out: t.TempDir()}, "STEAD_SCAN=true")
 		if b.code != 1 || b.podman != nil {

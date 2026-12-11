@@ -28,12 +28,6 @@ type Unit struct {
 	Reason string
 }
 
-// Port included, which is the key bootc looks up in auth.json.
-func Registry(address string) string {
-	registry, _, _ := strings.Cut(address, "/")
-	return registry
-}
-
 func Paths(s Settings) []string {
 	out, _, err := contents(s)
 	if err != nil {

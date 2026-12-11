@@ -13,7 +13,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -124,12 +123,8 @@ func Load(root, wantVersion string) (*Repo, []Failure) {
 }
 
 func Sort(fails []Failure) {
-	sort.SliceStable(fails, func(i, j int) bool {
-		a, b := fails[i], fails[j]
-		if a.Path != b.Path {
-			return a.Path < b.Path
-		}
-		return a.Line < b.Line
+	slices.SortStableFunc(fails, func(a, b Failure) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line))
 	})
 }
 
@@ -204,18 +199,9 @@ func (c *checker) required(rel string) bool {
 	return exists && !isDir
 }
 
-func sorted(m map[string]bool) []string {
-	var s []string
-	for k := range m {
-		s = append(s, k)
-	}
-	sort.Strings(s)
-	return s
-}
-
 func (c *checker) check(wantVersion string) *Repo {
 	layers, images, hosts := c.folders("layers"), c.folders("images"), c.folders("hosts")
-	secrets := slices.ContainsFunc(sorted(hosts), func(h string) bool {
+	secrets := slices.ContainsFunc(slices.Sorted(maps.Keys(hosts)), func(h string) bool {
 		exists, _ := c.kind("hosts/" + h + "/secrets")
 		return exists
 	})
@@ -235,14 +221,14 @@ func (c *checker) check(wantVersion string) *Repo {
 	all, pluginOK := c.plugins()
 	layerApps := map[string]map[string]*App{}
 	layerOK := map[string]bool{}
-	for _, l := range sorted(layers) {
+	for _, l := range slices.Sorted(maps.Keys(layers)) {
 		n := len(c.fails)
 		rel := "layers/" + l
 		c.only(rel, map[string]bool{"apps": dir, "rootfs": dir, "Containerfile": file})
 		layerApps[l] = c.apps(rel + "/apps")
 		layerOK[l] = len(c.fails) == n
 	}
-	for _, i := range sorted(images) {
+	for _, i := range slices.Sorted(maps.Keys(images)) {
 		n := len(c.fails)
 		rel := "images/" + i
 		c.only(rel, map[string]bool{"image.yml": file, "apps": dir, "rootfs": dir, "Containerfile": file})
@@ -263,7 +249,7 @@ func (c *checker) check(wantVersion string) *Repo {
 		}
 		r.Images[i] = img
 	}
-	for _, h := range sorted(hosts) {
+	for _, h := range slices.Sorted(maps.Keys(hosts)) {
 		n := len(c.fails)
 		rel := "hosts/" + h
 		c.only(rel, map[string]bool{"host.yml": file, "rootfs": dir, "secrets": dir})

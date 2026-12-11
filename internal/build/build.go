@@ -215,7 +215,8 @@ func varCheck(paths []string) []string {
 }
 
 func Shared(dir string, img *repo.Image, levels []render.Level, l Labels, pin func(ref string) (string, error)) ([]hostfiles.Unit, error) {
-	s := hostfiles.Settings{Update: img.Update, Registry: hostfiles.Registry(img.Address)}
+	registry, _ := repo.Registry(img.Address)
+	s := hostfiles.Settings{Update: img.Update, Registry: registry}
 	scratch, err := os.MkdirTemp("", "stead-hostfiles")
 	if err != nil {
 		return nil, err

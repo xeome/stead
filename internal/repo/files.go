@@ -22,9 +22,18 @@ import (
 )
 
 type steadFile struct {
-	Version       string   `yaml:"version"`
-	ReleaseBranch string   `yaml:"release_branch"`
+	Version       string `yaml:"version"`
+	releaseBranch `yaml:",inline"`
 	EditorKeys    []string `yaml:"editor_keys"`
+}
+
+// push decodes this alone and not strictly, because it reads stead.yml from origin, which may be newer or older than this CLI.
+type releaseBranch struct {
+	ReleaseBranch string `yaml:"release_branch"`
+}
+
+type testHost struct {
+	TestHost bool `yaml:"test_host"`
 }
 
 type imageFile struct {
@@ -45,7 +54,7 @@ type hostFile struct {
 	Image    string `yaml:"image"`
 	Hostname string `yaml:"hostname"`
 	SSHKey   string `yaml:"ssh_host_key"`
-	TestHost bool   `yaml:"test_host"`
+	testHost `yaml:",inline"`
 }
 
 // host_root is a key of a member only so
@@ -131,6 +140,25 @@ func (c *checker) steadFile(wantVersion string, secrets bool) (editorKeys []stri
 // localhost; otherwise the registry is docker.io.
 func RegistryHost(part string) bool {
 	return strings.ContainsAny(part, ".:") || part == "localhost"
+}
+
+// port kept, which is the key bootc looks up in auth.json.
+func Registry(ref string) (registry, rest string) {
+	if first, rest, ok := strings.Cut(ref, "/"); ok && RegistryHost(first) {
+		return first, rest
+	}
+	return "docker.io", ref
+}
+
+func ReleaseBranch(data []byte) (string, error) {
+	var r releaseBranch
+	err := yaml.Unmarshal(data, &r)
+	return r.ReleaseBranch, err
+}
+
+func TestHost(data []byte) bool {
+	var h testHost
+	return yaml.Unmarshal(data, &h) == nil && h.TestHost
 }
 
 func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {

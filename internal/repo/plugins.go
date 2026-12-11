@@ -80,7 +80,7 @@ func (c *checker) plugins() (all map[string]*Plugin, ok map[string]bool) {
 	}
 	appKeys := tags(reflect.TypeFor[single]())
 	maps.Copy(appKeys, tags(reflect.TypeFor[pod]()))
-	local := sorted(c.folders("plugins"))
+	local := slices.Sorted(maps.Keys(c.folders("plugins")))
 	for _, n := range local {
 		rel := "plugins/" + n
 		before := len(c.fails)

@@ -524,7 +524,7 @@ func TestSecrets(t *testing.T) {
 	})
 
 	t.Run("Registry with a port", func(t *testing.T) {
-		h := newHost(t, Settings{Registry: Registry("registry.example.com:5000/stead/web")})
+		h := newHost(t, Settings{Registry: "registry.example.com:5000"})
 		pwned := filepath.Join(h.tmp, "pwned")
 		token := "a b$(touch " + pwned + ")"
 		h.addSecret("registry", h.sshHostKey(), "REGISTRY_USER=bot\nREGISTRY_TOKEN="+token+"\n")

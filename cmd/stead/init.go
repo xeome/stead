@@ -53,19 +53,18 @@ func initRepo(fs *flag.FlagSet, args []string) error {
 	}
 	// stead.yml must match the release the user installs next.
 	v := strings.TrimSuffix(version, "-dev")
-	files := map[string]string{"stead.yml": ""}
-	if !*noCI {
-		files[".github/workflows/build.yml"] = fmt.Sprintf(buildYml, v)
-		files[".github/workflows/scan.yml"] = fmt.Sprintf(scanYml, v)
+	files := []struct{ path, content string }{
+		{"stead.yml", ""},
+		{".github/workflows/build.yml", fmt.Sprintf(buildYml, v)},
+		{".github/workflows/scan.yml", fmt.Sprintf(scanYml, v)},
 	}
-	order := []string{"stead.yml", ".github/workflows/build.yml", ".github/workflows/scan.yml"}
+	if *noCI {
+		files = files[:1]
+	}
 	exists := false
-	for _, p := range order {
-		if _, ok := files[p]; !ok {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(dir, p)); err == nil {
-			fmt.Fprintf(os.Stderr, "stead: %s exists\n", filepath.Join(dir, p))
+	for _, f := range files {
+		if _, err := os.Lstat(filepath.Join(dir, f.path)); err == nil {
+			fmt.Fprintf(os.Stderr, "stead: %s exists\n", filepath.Join(dir, f.path))
 			exists = true
 		}
 	}
@@ -76,16 +75,12 @@ func initRepo(fs *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	files["stead.yml"] = "version: " + v + "\neditor_keys:\n  - " + strings.Join(keys, "\n  - ") + "\n"
-	for _, p := range order {
-		content, ok := files[p]
-		if !ok {
-			continue
-		}
-		if err := createFile(filepath.Join(dir, p), content); err != nil {
+	files[0].content = "version: " + v + "\neditor_keys:\n  - " + strings.Join(keys, "\n  - ") + "\n"
+	for _, f := range files {
+		if err := createFile(filepath.Join(dir, f.path), f.content); err != nil {
 			return err
 		}
-		fmt.Println("wrote", filepath.Join(dir, p))
+		fmt.Println("wrote", filepath.Join(dir, f.path))
 	}
 	if made != "" {
 		// age-keygen 1.4 makes a post-quantum key, which older sops cannot use.
