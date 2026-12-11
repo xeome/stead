@@ -19,6 +19,17 @@ images/<name>/image.yml defines one shared host image: where it is pushed, its F
 - **WHEN** image `db` sets `plugins: {ntfy: {topic: example, priority: [high, 5]}}`, and `ntfy` is a local plugin
 - **THEN** `stead check` exits 0
 
+### Requirement: Update value
+When `systemd-analyze` is on PATH, stead SHALL check `update` with `systemd-analyze calendar` and fail with the first line it prints when it rejects the value. When `systemd-analyze` is not on PATH, stead SHALL skip that check, and `stead check` SHALL print `stead: systemd-analyze is not on PATH, not checking update times` to stderr once.
+
+#### Scenario: Update time that is no calendar value
+- **WHEN** line 3 of `images/web/image.yml` is `update: "every tuesday at 4"`, and `systemd-analyze` is on PATH
+- **THEN** stead prints `images/web/image.yml:3: update: Failed to parse calendar specification 'every tuesday at 4': Invalid argument` and exits 1
+
+#### Scenario: Update times not checked
+- **WHEN** line 3 of `images/web/image.yml` is `update: "every tuesday at 4"`, and `systemd-analyze` is not on PATH
+- **THEN** `stead check` prints `stead: systemd-analyze is not on PATH, not checking update times` to stderr, nothing to stdout, and exits 0
+
 ### Requirement: Address is registry/path
 `address` SHALL be a registry host followed by a path, such as `registry.example.com/stead/web`. The registry host is the part before the first `/` and SHALL contain `.` or `:` or be `localhost`.
 

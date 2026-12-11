@@ -143,10 +143,6 @@ After the last level the shared build SHALL run `/usr/libexec/podman/quadlet -dr
 ### Requirement: Unit verification
 The shared build SHALL fail when `systemd-analyze verify` prints anything for one of stead's units, for a unit file of a `rootfs/`, or for a unit that a drop-in folder of either extends. A template unit SHALL be verified as its instance `x`. A unit that is a symlink, or that a `rootfs/` masks, SHALL NOT be verified. A host build SHALL verify the units of the host's `rootfs/` the same way.
 
-#### Scenario: Update time that systemd rejects
-- **WHEN** `images/web/image.yml` sets `update: nonsense`, and `systemd-analyze verify` prints `Failed to parse calendar specification, ignoring: nonsense` for `stead-update.timer` and exits 0
-- **THEN** the shared build fails and prints that line
-
 #### Scenario: Masked unit is not verified
 - **WHEN** layer `base` holds `rootfs/usr/lib/systemd/system/boot.automount` as a symlink to `/dev/null`, and `hello.service` beside it as a file
 - **THEN** the shared build verifies `hello.service` and not `boot.automount`, and passes

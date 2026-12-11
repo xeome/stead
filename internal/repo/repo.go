@@ -41,6 +41,8 @@ type checker struct {
 	fails   []Failure
 	warns   []Failure
 	appKeys map[string]bool
+
+	updatesUnchecked bool
 }
 
 func (c *checker) fail(rel string, line int, format string, a ...any) {
@@ -53,6 +55,8 @@ type Repo struct {
 	Images     map[string]*Image
 	Hosts      map[string]*Host
 	EditorKeys []string // stead.yml's editor_keys
+	// True when systemd-analyze is not on PATH.
+	UpdatesUnchecked bool
 }
 
 type Layer struct{ Name, Dir, Fragment string }
@@ -115,6 +119,7 @@ func Load(root, wantVersion string) (*Repo, []Failure) {
 	c := &checker{root: root}
 	r := c.check(wantVersion)
 	r.Warnings = c.warns
+	r.UpdatesUnchecked = c.updatesUnchecked
 	return r, c.fails
 }
 

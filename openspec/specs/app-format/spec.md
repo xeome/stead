@@ -91,15 +91,26 @@ An `env` value SHALL NOT hold a line break, because Podman reads the env file li
 - **THEN** stead prints `images/web/apps/y.yml:7: env: B: the value holds a line break` and exits 1
 
 ### Requirement: Raw quadlet lines
-`quadlet` SHALL be a map from `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line whose key is `Image`, `UserNS`, `Volume` or `PublishPort` SHALL fail, with or without spaces around the key and the `=`, because stead sets those itself. A `PodmanArgs` line that passes `-p`, `-P`, `--publish`, `--publish-all` or `--userns` SHALL fail for the same reason.
+`quadlet` SHALL map `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line SHALL fail when stead writes its key into the container unit, with or without spaces around the `=`, except keys that only add, in any section: `After`, `Requires`, `EnvironmentFile`, `DropCapability` and `PodmanArgs`. Those SHALL fail when empty, which clears what stead set. A line that holds a line break or ends in a backslash SHALL fail, because systemd joins it to the next line.
 
 #### Scenario: Raw Volume= line
 - **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `Volume=/srv:/srv`
 - **THEN** stead prints `images/web/apps/site.yml:21: quadlet: Volume= is set by stead` and exits 1
 
+#### Scenario: Raw line that turns off a stead setting
+- **WHEN** `images/web/apps/site.yml` sets `quadlet: {Container: ["NoNewPrivileges=false"]}`, the line on line 21
+- **THEN** stead prints `images/web/apps/site.yml:21: quadlet: NoNewPrivileges= is set by stead` and exits 1
+
+### Requirement: PodmanArgs flags
+A `PodmanArgs` line SHALL fail when a flag in it sets what a denied key sets, in its plain spelling: the flag name with its value after `=` or in the next word, or a short flag alone or with its value attached, such as `-m64G`. `--privileged=false` passes. The check stops mistakes: it does not read quoting, escapes or bundled short flags, so an author who hides a flag on purpose gets past it.
+
 #### Scenario: Raw PodmanArgs= line with --userns
 - **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `PodmanArgs=--init --userns=keep-id`
 - **THEN** stead prints `images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --userns, which is set by stead` and exits 1
+
+#### Scenario: PodmanArgs flag that sets a stead key
+- **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `PodmanArgs=--network=host`
+- **THEN** stead prints `images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --network, which is set by stead` and exits 1
 
 ### Requirement: Pod keys
 An app with `containers:` SHALL be a pod. Its top level SHALL hold only `containers`, `host_port`, `port` (the container port `host_port` publishes), `publish`, `network`, `rollback`, `autostart` and keys named after plugins that take app settings, because Podman publishes ports and joins networks on the pod. A member key (`image`, `health`, `memory`, `cpus`, `volumes`, `env`, `secrets` or `quadlet`) at the top level SHALL fail. `containers` SHALL hold at least one member.

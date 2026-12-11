@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -152,7 +153,26 @@ func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {
 			c.fail(rel, keyLine(m, "network"), "network: not a subnet: %s", img.Network)
 		}
 	}
+	if img.Update != "" {
+		if _, err := exec.LookPath("systemd-analyze"); err != nil {
+			c.updatesUnchecked = true
+		} else if msg := badCalendar(img.Update); msg != "" {
+			c.fail(rel, keyLine(m, "update"), "update: %s", msg)
+		}
+	}
 	return m
+}
+
+func badCalendar(v string) string {
+	// -- keeps a value such as -h from being read as an option.
+	out, err := exec.Command("systemd-analyze", "calendar", "--", v).CombinedOutput()
+	if err == nil {
+		return ""
+	}
+	if first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n"); first != "" {
+		return first
+	}
+	return err.Error()
 }
 
 func (c *checker) hostFile(rel string, images map[string]bool, secrets bool) hostFile {
@@ -332,26 +352,93 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 	}{{"Unit", a.Quadlet.Unit}, {"Container", a.Quadlet.Container}, {"Service", a.Quadlet.Service}}
 	for _, s := range sections {
 		for i, l := range s.lines {
-			k, v, _ := strings.Cut(l, "=")
-			k = strings.TrimSpace(k)
 			line := lineOf(at(m, "quadlet", s.name, i), 1)
-			if k == "Image" || k == "UserNS" || k == "Volume" || k == "PublishPort" {
-				c.fail(rel, line, "quadlet: %s= is set by stead", k)
-			}
-			if k != "PodmanArgs" {
+			// systemd joins a line that ends in a backslash to the next one.
+			if strings.ContainsAny(l, "\r\n") || strings.HasSuffix(strings.TrimRight(l, " \t"), `\`) {
+				c.fail(rel, line, "quadlet: the line holds a line break or ends in a backslash")
 				continue
 			}
-			for _, w := range strings.Fields(v) {
-				flag, _, _ := strings.Cut(strings.Trim(w, `"'`), "=")
-				if strings.HasPrefix(flag, "-p") { // -p8080:80 is one word
-					flag = "-p"
-				}
-				if flag == "-p" || flag == "-P" || flag == "--publish" || flag == "--publish-all" || flag == "--userns" {
-					c.fail(rel, line, "quadlet: PodmanArgs= passes %s, which is set by stead", flag)
+			k, v, _ := strings.Cut(l, "=")
+			k = strings.TrimSpace(k)
+			if _, ok := SteadQuadletKeys[k]; ok && !appQuadletKeys[k] {
+				c.fail(rel, line, "quadlet: %s= is set by stead", k)
+			} else if ok && strings.TrimSpace(v) == "" {
+				// Quadlet reads an empty value as: clear the list so far.
+				c.fail(rel, line, "quadlet: an empty %s= clears what stead sets", k)
+			}
+			if k == "PodmanArgs" {
+				if f := steadFlag(strings.Fields(v)); f != "" {
+					c.fail(rel, line, "quadlet: PodmanArgs= passes %s, which is set by stead", f)
 				}
 			}
 		}
 	}
+}
+
+// A flag with when counts only for a value when accepts; the value follows = or,
+// with next, is the next word.
+type podmanFlag struct {
+	name string
+	next bool
+	when func(value string) bool
+}
+
+var SteadQuadletKeys = map[string][]podmanFlag{
+	"ContainerName":   {{name: "--name"}},
+	"Pod":             {{name: "--pod"}},
+	"UserNS":          {{name: "--userns"}},
+	"NoNewPrivileges": {{name: "--security-opt", next: true, when: func(v string) bool { return strings.HasPrefix(v, "no-new-privileges") }}, privileged},
+	"DropCapability":  {privileged},
+	"Memory":          {{name: "--memory"}, {name: "-m"}},
+	"Network":         {{name: "--network"}, {name: "--net"}},
+	"PublishPort":     {{name: "-p"}, {name: "-P"}, {name: "--publish"}, {name: "--publish-all"}},
+	"Volume": {{name: "-v"}, {name: "--volume"}, {name: "--mount", next: true, when: func(v string) bool {
+		return slices.Contains(strings.Split(v, ","), "type=bind")
+	}}},
+	"HealthCmd":        {{name: "--health-cmd"}},
+	"Pull":             {{name: "--pull"}},
+	"PodmanArgs":       {{name: "--cpus"}},
+	"Image":            nil,
+	"GlobalArgs":       nil,
+	"EnvironmentFile":  nil,
+	"Requires":         nil,
+	"After":            nil,
+	"Restart":          nil,
+	"RestartSec":       nil,
+	"LockPersonality":  nil,
+	"RestrictRealtime": nil,
+	"RestrictSUIDSGID": nil,
+}
+
+var privileged = podmanFlag{name: "--privileged", when: func(v string) bool { return v != "false" }}
+
+// Keys that only add to what stead writes, so an app may set them too.
+var appQuadletKeys = map[string]bool{"After": true, "Requires": true, "EnvironmentFile": true, "DropCapability": true, "PodmanArgs": true}
+
+// It does not read quoting, escapes or bundled short flags.
+func steadFlag(words []string) string {
+	for i, w := range words {
+		w = strings.Trim(w, `"'`)
+		name, value, eq := strings.Cut(w, "=")
+		for _, flags := range SteadQuadletKeys {
+			for _, f := range flags {
+				short := len(f.name) == 2 && len(w) > 2 && w[1] != '-' && w[:2] == f.name
+				if name != f.name && !short {
+					continue
+				}
+				if f.when == nil {
+					return f.name
+				}
+				if !eq && f.next && i+1 < len(words) {
+					value = words[i+1]
+				}
+				if f.when(value) {
+					return f.name
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func publishPort(v string) (addr netip.Addr, hp hostPort, ok bool) {

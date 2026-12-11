@@ -94,8 +94,9 @@ fails() {
 	if build; then
 		fail "$1: the build passed"
 	fi
-	if ! grep -qF -- "$2" "$tmp/log"; then
-		tail -n 40 "$tmp/log" >&2
+	# stead prints check failures on stdout and the build's output on stderr.
+	if ! grep -qF -- "$2" "$tmp/log" "$tmp/report"; then
+		tail -n 40 "$tmp/log" "$tmp/report" >&2
 		fail "$1: the output does not hold: $2"
 	fi
 	git -C "$repo" checkout -q -- .
@@ -204,7 +205,7 @@ echo "RUN dnf -y remove greenboot" >>"$repo/layers/base/Containerfile"
 fails "a fragment that removes greenboot" "greenboot-healthcheck.service does not exist"
 
 echo "update: nonsense" >>"$repo/images/app/image.yml"
-fails "an update time that is no calendar value" "ignoring: nonsense"
+fails "an update time that is no calendar value" "update: Failed to parse calendar specification 'nonsense'"
 
 printf 'quadlet:\n  Container: ["Bogus=1"]\n' >>"$repo/images/app/apps/web.yml"
 fails "a raw quadlet key that quadlet rejects" "unsupported key 'Bogus'"

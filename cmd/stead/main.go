@@ -199,7 +199,11 @@ func check(fs *flag.FlagSet, args []string) error {
 			return fixErr
 		}
 	}
-	if _, ok := load(dir, dir); !ok {
+	r, ok := load(dir, dir)
+	if r.UpdatesUnchecked {
+		fmt.Fprintln(os.Stderr, "stead: systemd-analyze is not on PATH, not checking update times")
+	}
+	if !ok {
 		return errReported
 	}
 	return fixErr

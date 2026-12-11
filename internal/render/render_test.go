@@ -606,3 +606,54 @@ func TestWriteFolderModes(t *testing.T) {
 		}
 	})
 }
+
+// The check denies a raw quadlet key from repo.SteadQuadletKeys, so every key
+// that render writes into a container unit has to be in that table.
+func TestSteadQuadletKeys(t *testing.T) {
+	r := load(t)
+	own := map[string][]string{}
+	for _, img := range r.Images {
+		for _, a := range img.Apps {
+			for _, c := range a.Containers {
+				name := a.Name
+				if a.Pod {
+					name += "-" + c.Name
+				}
+				own[name+".container"] = slices.Concat(c.Quadlet.Unit, c.Quadlet.Container, c.Quadlet.Service)
+			}
+		}
+	}
+	parsed := 0
+	for _, name := range slices.Sorted(maps.Keys(r.Images)) {
+		tree := image(t, name)
+		for _, p := range slices.Sorted(maps.Keys(tree)) {
+			unit, ok := strings.CutPrefix(p, units)
+			if !ok || !strings.HasSuffix(unit, ".container") {
+				continue
+			}
+			parsed++
+			extra := slices.Clone(own[unit])
+			section := ""
+			for _, l := range lines(string(tree[p].Data)) {
+				if s, ok := strings.CutPrefix(l, "["); ok {
+					section = strings.TrimSuffix(s, "]")
+					continue
+				}
+				if l == "" || strings.HasPrefix(l, "#") || section != "Unit" && section != "Container" && section != "Service" {
+					continue
+				}
+				if i := slices.Index(extra, l); i >= 0 {
+					extra = slices.Delete(extra, i, i+1)
+					continue
+				}
+				k, _, _ := strings.Cut(l, "=")
+				if _, ok := repo.SteadQuadletKeys[k]; !ok {
+					t.Errorf("%s: render writes [%s] %s=, which repo.SteadQuadletKeys lacks", unit, section, k)
+				}
+			}
+		}
+	}
+	if parsed == 0 {
+		t.Fatal("render made no container unit")
+	}
+}

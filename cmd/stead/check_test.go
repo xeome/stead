@@ -72,6 +72,11 @@ func replace(p, old, new string) mutation {
 
 func run(t *testing.T, bin string, muts ...mutation) (stdout []string, stderr string, code int) {
 	t.Helper()
+	return runEnv(t, bin, nil, muts...)
+}
+
+func runEnv(t *testing.T, bin string, env []string, muts ...mutation) (stdout []string, stderr string, code int) {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/valid")); err != nil {
 		t.Fatal(err)
@@ -81,6 +86,7 @@ func run(t *testing.T, bin string, muts ...mutation) (stdout []string, stderr st
 	}
 	cmd := exec.Command(bin, "check")
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -498,6 +504,80 @@ func TestCheck(t *testing.T) {
 		{"Raw PodmanArgs= line with --publish-all", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--init --publish-all=true")},
 			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --publish-all, which is set by stead"}},
 		{"Raw PodmanArgs= line with other flags", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--pids-limit=100 --privileged=false")}, nil},
+		{"Raw line that turns off a stead setting", []mutation{replace(site, "AddCapability=CHOWN", "NoNewPrivileges=false")},
+			[]string{"images/web/apps/site.yml:21: quadlet: NoNewPrivileges= is set by stead"}},
+		{"PodmanArgs flag that sets a stead key", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--network=host")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --network, which is set by stead"}},
+		{"Raw quadlet line ContainerName=x", []mutation{replace(site, "AddCapability=CHOWN", "ContainerName=x")},
+			[]string{"images/web/apps/site.yml:21: quadlet: ContainerName= is set by stead"}},
+		{"Raw quadlet line Memory=64G", []mutation{replace(site, "AddCapability=CHOWN", "Memory=64G")},
+			[]string{"images/web/apps/site.yml:21: quadlet: Memory= is set by stead"}},
+		{"Raw quadlet line HealthCmd=x", []mutation{replace(site, "AddCapability=CHOWN", "HealthCmd=x")},
+			[]string{"images/web/apps/site.yml:21: quadlet: HealthCmd= is set by stead"}},
+		{"Raw quadlet line Network=host", []mutation{replace(site, "AddCapability=CHOWN", "Network=host")},
+			[]string{"images/web/apps/site.yml:21: quadlet: Network= is set by stead"}},
+		{"Raw quadlet line Pull=always", []mutation{replace(site, "AddCapability=CHOWN", "Pull=always")},
+			[]string{"images/web/apps/site.yml:21: quadlet: Pull= is set by stead"}},
+		{"Raw quadlet line Pod=x.pod", []mutation{replace(site, "AddCapability=CHOWN", "Pod=x.pod")},
+			[]string{"images/web/apps/site.yml:21: quadlet: Pod= is set by stead"}},
+		{"Raw quadlet line GlobalArgs=--log-level=debug", []mutation{replace(site, "AddCapability=CHOWN", "GlobalArgs=--log-level=debug")},
+			[]string{"images/web/apps/site.yml:21: quadlet: GlobalArgs= is set by stead"}},
+		{"Raw quadlet Service line Restart=no", []mutation{replace(site, "TimeoutStartSec=300", "Restart=no")},
+			[]string{"images/web/apps/site.yml:22: quadlet: Restart= is set by stead"}},
+		{"Raw quadlet Service line RestartSec=1", []mutation{replace(site, "TimeoutStartSec=300", "RestartSec=1")},
+			[]string{"images/web/apps/site.yml:22: quadlet: RestartSec= is set by stead"}},
+		{"Raw quadlet Service line LockPersonality=no", []mutation{replace(site, "TimeoutStartSec=300", "LockPersonality=no")},
+			[]string{"images/web/apps/site.yml:22: quadlet: LockPersonality= is set by stead"}},
+		{"Raw quadlet Service line RestrictRealtime=no", []mutation{replace(site, "TimeoutStartSec=300", "RestrictRealtime=no")},
+			[]string{"images/web/apps/site.yml:22: quadlet: RestrictRealtime= is set by stead"}},
+		{"Raw quadlet Service line RestrictSUIDSGID=no", []mutation{replace(site, "TimeoutStartSec=300", "RestrictSUIDSGID=no")},
+			[]string{"images/web/apps/site.yml:22: quadlet: RestrictSUIDSGID= is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--net=host", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--net=host")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --net, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--name=x", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--name=x")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --name, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--pod=x", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--pod=x")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --pod, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--memory=1G", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--memory=1G")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --memory, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=-m64G", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=-m64G")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes -m, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--volume=/x:/y", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--volume=/x:/y")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --volume, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=-v /x:/y", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=-v /x:/y")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes -v, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--pull=always", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--pull=always")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --pull, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--cpus=64", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--cpus=64")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --cpus, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--health-cmd=x", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--health-cmd=x")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --health-cmd, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--security-opt no-new-privileges=false", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--security-opt no-new-privileges=false")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --security-opt, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--privileged", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--privileged")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --privileged, which is set by stead"}},
+		{"Raw quadlet line PodmanArgs=--mount type=bind,src=/x,dst=/y", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--mount type=bind,src=/x,dst=/y")},
+			[]string{"images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --mount, which is set by stead"}},
+		{"Raw quadlet line with a line break", []mutation{replace(site, "AddCapability=CHOWN", "\"After=x\\nNetwork=host\"")},
+			[]string{"images/web/apps/site.yml:21: quadlet: the line holds a line break or ends in a backslash"}},
+		{"Raw quadlet line that ends in a backslash", []mutation{replace(site, "AddCapability=CHOWN", "'PodmanArgs=--pids-limit=1 \\'")},
+			[]string{"images/web/apps/site.yml:21: quadlet: the line holds a line break or ends in a backslash"}},
+		{"Raw quadlet line EnvironmentFile=/etc/x.env", []mutation{replace(site, "AddCapability=CHOWN", "EnvironmentFile=/etc/x.env")},
+			nil},
+		{"Raw quadlet line DropCapability=NET_RAW", []mutation{replace(site, "AddCapability=CHOWN", "DropCapability=NET_RAW")},
+			nil},
+		{"Raw quadlet line DropCapability= with no value", []mutation{replace(site, "AddCapability=CHOWN", "DropCapability=")},
+			[]string{"images/web/apps/site.yml:21: quadlet: an empty DropCapability= clears what stead sets"}},
+		{"Raw quadlet line PodmanArgs= with no value", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs= ")},
+			[]string{"images/web/apps/site.yml:21: quadlet: an empty PodmanArgs= clears what stead sets"}},
+		{"Raw quadlet line PodmanArgs=-it", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=-it")},
+			nil},
+		{"Raw quadlet line PodmanArgs=--security-opt label=disable", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--security-opt label=disable")},
+			nil},
+		{"Raw quadlet line PodmanArgs=--mount type=tmpfs,dst=/t", []mutation{replace(site, "AddCapability=CHOWN", "PodmanArgs=--mount type=tmpfs,dst=/t")},
+			nil},
+		{"Raw quadlet Unit line Requires=x.service", []mutation{replace(site, "After=network-online.target", "Requires=x.service")},
+			nil},
 		{"App name with an uppercase letter", []mutation{write("images/web/apps/Cache.yml", "image: registry.example.com/cache:1\nmemory: 64M\n")},
 			[]string{"images/web/apps/Cache.yml: app name: want lowercase letters, digits and dashes, starting with a letter or digit"}},
 		{"App name that starts with a dash", []mutation{write("images/web/apps/-cache.yml", "image: registry.example.com/cache:1\nmemory: 64M\n")},
@@ -642,6 +722,8 @@ func fronted(app string) mutation {
 }
 
 func TestCheckVersion(t *testing.T) {
+	// So that the release CLI prints nothing on stderr on a machine without systemd-analyze.
+	path := []string{"PATH=" + analyzeStub(t) + string(os.PathListSeparator) + os.Getenv("PATH")}
 	tests := []struct {
 		name       string
 		bin        string
@@ -658,13 +740,56 @@ func TestCheckVersion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, stderr, code := run(t, tt.bin, tt.muts...)
+			got, stderr, code := runEnv(t, tt.bin, path, tt.muts...)
 			if code != tt.wantCode || !slices.Equal(got, tt.want) || (stderr != "") != tt.wantStderr {
 				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d, stdout %q, stderr set %v",
 					code, got, stderr, tt.wantCode, tt.want, tt.wantStderr)
 			}
 		})
 	}
+}
+
+func analyzeStub(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	write("systemd-analyze", "#!/bin/sh\nexit 0\n")(t, dir)
+	if err := os.Chmod(filepath.Join(dir, "systemd-analyze"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestCheckUpdateTime(t *testing.T) {
+	const web = "images/web/image.yml"
+	bad := replace(web, `update: "*-*-* 04:00"`, `update: "every tuesday at 4"`)
+	t.Run("Update time that is no calendar value", func(t *testing.T) {
+		if _, err := exec.LookPath("systemd-analyze"); err != nil {
+			t.Skip("no systemd-analyze on PATH")
+		}
+		got, _, code := run(t, devBin, bad)
+		if code != 1 || len(got) != 1 || !strings.HasPrefix(got[0], "images/web/image.yml:3: update: ") {
+			t.Errorf("exit %d, stdout %q; want exit 1 and one line images/web/image.yml:3: update: ...", code, got)
+		}
+	})
+	t.Run("Update times not checked", func(t *testing.T) {
+		got, stderr, code := runEnv(t, relBin, []string{"PATH=" + t.TempDir()}, bad, replace("stead.yml", "version: 0.1.0", "version: 9.9.9"))
+		const want = "stead: systemd-analyze is not on PATH, not checking update times\n"
+		if code != 0 || got != nil || stderr != want {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, no stdout, stderr %q", code, got, stderr, want)
+		}
+	})
+	t.Run("Build prints no update note", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.CopyFS(dir, os.DirFS("../../testdata/repos/valid")); err != nil {
+			t.Fatal(err)
+		}
+		replace("stead.yml", "version: 0.1.0", "version: 9.9.9")(t, dir)
+		// Without skopeo the build stops right after it loaded the repo.
+		_, stderr, code := runIn(t, relBin, dir, []string{"PATH=" + t.TempDir()}, "build", "web")
+		if code != 1 || !strings.Contains(stderr, "skopeo is not on PATH") || strings.Contains(stderr, "not checking update times") {
+			t.Errorf("exit %d, stderr %q; want exit 1, the skopeo error and no update note", code, stderr)
+		}
+	})
 }
 
 func TestCheckFixAfterTheFolder(t *testing.T) {
