@@ -91,18 +91,32 @@ An `env` value SHALL NOT hold a line break, because Podman reads the env file li
 - **THEN** stead prints `images/web/apps/y.yml:7: env: B: the value holds a line break` and exits 1
 
 ### Requirement: Raw quadlet lines
-`quadlet` SHALL map `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line SHALL fail when stead writes its key into the container unit, with or without spaces around the `=`, except keys that only add, in any section: `After`, `Requires`, `EnvironmentFile`, `DropCapability` and `PodmanArgs`. Those SHALL fail when empty, which clears what stead set. A line that holds a line break or ends in a backslash SHALL fail, because systemd joins it to the next line.
+`quadlet` SHALL map `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line SHALL fail when stead writes its key, with or without spaces around the `=`, except the keys the next requirements name. The list keys `After`, `Requires`, `EnvironmentFile`, `DropCapability` and `PodmanArgs` only add, so each SHALL fail when empty, which clears it. A line that holds a line break or ends in a backslash SHALL fail, because systemd joins it to the next line.
 
 #### Scenario: Raw Volume= line
 - **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `Volume=/srv:/srv`
 - **THEN** stead prints `images/web/apps/site.yml:21: quadlet: Volume= is set by stead` and exits 1
 
+### Requirement: Raw hardening lines
+A raw `quadlet` line that sets `LockPersonality`, `RestrictRealtime`, `RestrictSUIDSGID` or `NoNewPrivileges` SHALL pass, because these are hardening defaults an app may turn off.
+
 #### Scenario: Raw line that turns off a stead setting
-- **WHEN** `images/web/apps/site.yml` sets `quadlet: {Container: ["NoNewPrivileges=false"]}`, the line on line 21
-- **THEN** stead prints `images/web/apps/site.yml:21: quadlet: NoNewPrivileges= is set by stead` and exits 1
+- **WHEN** a `quadlet` `Service` line in `images/web/apps/site.yml` is `RestrictSUIDSGID=false`
+- **THEN** `stead check` exits 0
+
+### Requirement: Raw Network= lines
+A raw `quadlet` line `Network=` SHALL pass when its value, up to the first `:`, ends in `.network`, because it adds a network to the app. Any other `Network=` value, an empty one included, SHALL fail.
+
+#### Scenario: Raw line that adds a network
+- **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` is `Network=db.network`
+- **THEN** `stead check` exits 0
+
+#### Scenario: Raw Network= line that is not a .network unit
+- **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `Network=host`
+- **THEN** stead prints `images/web/apps/site.yml:21: quadlet: Network= must name a .network unit` and exits 1
 
 ### Requirement: PodmanArgs flags
-A `PodmanArgs` line SHALL fail when a flag in it sets what a denied key sets, in its plain spelling: the flag name with its value after `=` or in the next word, or a short flag alone or with its value attached, such as `-m64G`. `--privileged=false` passes. The check stops mistakes: it does not read quoting, escapes or bundled short flags, so an author who hides a flag on purpose gets past it.
+A `PodmanArgs` line SHALL fail when it passes `--name`, `--pod`, `--userns`, `--security-opt no-new-privileges`, `--privileged` unless `=false`, `--memory`, `-m`, `--network`, `--net`, `-p`, `-P`, `--publish`, `--publish-all`, `-v`, `--volume`, `--mount` with `type=bind`, `--health-cmd`, `--pull` or `--cpus`. The value may follow `=`, come in the next word, or be attached to a short flag, as in `-m64G`. The check stops mistakes: it does not read quoting, escapes or bundled short flags.
 
 #### Scenario: Raw PodmanArgs= line with --userns
 - **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `PodmanArgs=--init --userns=keep-id`

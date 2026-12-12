@@ -380,10 +380,14 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 				continue
 			}
 			k, v, _ := strings.Cut(l, "=")
-			k = strings.TrimSpace(k)
-			if _, ok := SteadQuadletKeys[k]; ok && !appQuadletKeys[k] {
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if k == "Network" {
+				if name, _, _ := strings.Cut(v, ":"); !strings.HasSuffix(name, ".network") {
+					c.fail(rel, line, "quadlet: Network= must name a .network unit")
+				}
+			} else if _, ok := SteadQuadletKeys[k]; ok && !listQuadletKeys[k] && !hardeningQuadletKeys[k] {
 				c.fail(rel, line, "quadlet: %s= is set by stead", k)
-			} else if ok && strings.TrimSpace(v) == "" {
+			} else if listQuadletKeys[k] && v == "" {
 				// Quadlet reads an empty value as: clear the list so far.
 				c.fail(rel, line, "quadlet: an empty %s= clears what stead sets", k)
 			}
@@ -433,8 +437,11 @@ var SteadQuadletKeys = map[string][]podmanFlag{
 
 var privileged = podmanFlag{name: "--privileged", when: func(v string) bool { return v != "false" }}
 
-// Keys that only add to what stead writes, so an app may set them too.
-var appQuadletKeys = map[string]bool{"After": true, "Requires": true, "EnvironmentFile": true, "DropCapability": true, "PodmanArgs": true}
+// The list keys only add to what stead writes.
+var listQuadletKeys = map[string]bool{"After": true, "Requires": true, "EnvironmentFile": true, "DropCapability": true, "PodmanArgs": true}
+
+// The hardening keys are defaults an app may turn off.
+var hardeningQuadletKeys = map[string]bool{"LockPersonality": true, "RestrictRealtime": true, "RestrictSUIDSGID": true, "NoNewPrivileges": true}
 
 // It does not read quoting, escapes or bundled short flags.
 func steadFlag(words []string) string {
