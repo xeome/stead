@@ -19,7 +19,7 @@ The age key file SHALL be `$SOPS_AGE_KEY_FILE`, or else `sops/age/keys.txt` in t
 - **THEN** `editor_keys` in `stead.yml` holds both their recipients, and the key file is unchanged
 
 ### Requirement: Init makes a key
-When the age key file does not exist, init SHALL make its folder with mode 0700 and the key with `age-keygen -o <file>`, which writes it with mode 0600, and SHALL print that editing secrets needs sops 3.12 or newer, because age-keygen makes a post-quantum key. Without `age-keygen` on PATH, init SHALL print `install age, or put your age key at <file>` and exit 1.
+When the age key file does not exist, init SHALL make its folder with mode 0700 and the key with `age-keygen -o <file>`, which writes it with mode 0600, and SHALL print that editing secrets needs sops 3.12 or newer, because age-keygen makes a post-quantum key. Without `age-keygen` on PATH, init SHALL print `install age` and exit 1.
 
 #### Scenario: Init makes a key
 - **WHEN** the user has no `~/.config/sops/age/keys.txt` and runs `stead init`

@@ -103,7 +103,7 @@ func editorKeys() (keys []string, made string, err error) {
 		file = filepath.Join(conf, "sops", "age", "keys.txt")
 	}
 	if _, err := exec.LookPath("age-keygen"); err != nil {
-		return nil, "", fmt.Errorf("install age, or put your age key at %s", file)
+		return nil, "", errors.New("install age")
 	}
 	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {

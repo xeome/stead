@@ -195,7 +195,7 @@ func TestInit(t *testing.T) {
 
 	t.Run("no age-keygen", func(t *testing.T) {
 		r := runInit(t, []string{"PATH=" + t.TempDir()})
-		if r.code != 1 || !strings.Contains(r.stderr, "install age, or put your age key at "+r.keyFile) || len(r.names(t)) != 0 {
+		if r.code != 1 || r.stderr != "stead: install age\n" || len(r.names(t)) != 0 {
 			t.Errorf("exit %d, stderr %q, files %q; want exit 1, the install line and no files", r.code, r.stderr, r.names(t))
 		}
 	})
