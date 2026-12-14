@@ -4,6 +4,9 @@ inputs:
   scan:
     description: Scan the images of every host for known-exploited vulnerabilities, in place of the build and push.
     default: "false"
+  test:
+    description: A bash command run as bash -e -c in the workspace, on the commit the action builds, before stead check; when it fails, nothing is built or pushed. Its environment holds the registry password as STEAD_PASSWORD. Not used with scan true.
+    default: ""
   username:
     description: The registry username.
     default: ${{ github.actor }}
@@ -25,6 +28,7 @@ runs:
       shell: bash
       env:
         STEAD_SCAN: ${{ inputs.scan }}
+        STEAD_TEST: ${{ inputs.test }}
         STEAD_USERNAME: ${{ inputs.username }}
         STEAD_PASSWORD: ${{ inputs.password }}
         STEAD_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

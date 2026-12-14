@@ -95,6 +95,7 @@ stead install web1
 | Input | Default | Use |
 | --- | --- | --- |
 | `scan` | `false` | Scan each image through its first host by name, and the app images that host image binds, for known-exploited vulnerabilities, in place of the build and push. |
+| `test` | `""` | A bash command, run as `bash -e -c` in the workspace on the commit the action builds, before `stead check`. When it fails, nothing is built or pushed. Its environment holds the registry password as `STEAD_PASSWORD`. Not used with `scan: true`. |
 | `username` | `${{ github.actor }}` | The registry username. |
 | `password` | `${{ github.token }}` | The registry password or token. |
 

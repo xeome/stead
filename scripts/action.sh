@@ -19,6 +19,9 @@ case ${STEAD_SCAN:-false} in
 true | false) ;;
 *) fail "scan: want true or false, got $STEAD_SCAN" ;;
 esac
+if [ "${STEAD_SCAN:-false}" = true ] && [ -n "${STEAD_TEST:-}" ]; then
+	fail "test: not used with scan: true"
+fi
 
 registry() {
 	local first=${1%%/*}
@@ -68,6 +71,9 @@ if [ "${STEAD_SCAN:-false}" != true ]; then
 	case $v in
 	*-dev) echo "stead $v is a -dev build from a SHA pin: push refuses non-test hosts" ;;
 	esac
+	if [ -n "${STEAD_TEST:-}" ]; then
+		bash -e -c "$STEAD_TEST" || fail "test failed: nothing built or pushed"
+	fi
 	"$bin" check
 	login
 	built=0 pushed=0

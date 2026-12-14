@@ -62,7 +62,7 @@ func runAction(t *testing.T, b built, env ...string) built {
 	write(grype, fakeGrype)(t, "/")
 	chmodX(t, grype)
 	write(filepath.Join(b.out, "run"), "[Container]\nImage="+appImage+"\n")(t, "/")
-	return runStead(t, script, b, nil, append([]string{"RUNNER_TEMP=" + t.TempDir(), "GITHUB_EVENT_NAME=", "GITHUB_REF_NAME=", "STEAD_DEFAULT_BRANCH=", "STEAD_USERNAME=u", "STEAD_PASSWORD=p",
+	return runStead(t, script, b, nil, append([]string{"RUNNER_TEMP=" + t.TempDir(), "GITHUB_EVENT_NAME=", "GITHUB_REF_NAME=", "STEAD_DEFAULT_BRANCH=", "STEAD_TEST=", "STEAD_USERNAME=u", "STEAD_PASSWORD=p",
 		"STEAD_GRYPE=" + grype, "GRYPE_FAIL=no such image", "KEV=no such image", "KEV2=no such image"}, env...))
 }
 
@@ -187,6 +187,34 @@ func TestAction(t *testing.T) {
 		return b
 	}
 	otherLogin := []string{"login", "--username", "u", "--password-stdin", "other.example.com"}
+
+	t.Run("Test runs on the commit the action builds", func(t *testing.T) {
+		b := moved(t)
+		tip := git(t, b.dir, "rev-parse", "rel")
+		b = runAction(t, b, "STEAD_SCAN=false", "GITHUB_EVENT_NAME=schedule", `STEAD_TEST=echo "$(git rev-parse HEAD) $STEAD_PASSWORD" >"$OUT/test"`)
+		got, _ := os.ReadFile(filepath.Join(b.out, "test"))
+		if want := tip + " p\n"; string(got) != want ||
+			!slices.ContainsFunc(b.pushes(), func(p []string) bool { return p[len(p)-1] == "other.example.com/stead/web:web1-test" }) {
+			t.Errorf("test wrote %q, pushes %q; want %q and a push of other.example.com/stead/web:web1-test\n%s", got, b.pushes(), want, strings.Join(b.stderr, "\n"))
+		}
+	})
+
+	t.Run("a failing test pushes nothing", func(t *testing.T) {
+		b := runAction(t, pushRepo(t, write("hosts/db1/host.yml", "image: db\n")), "STEAD_SCAN=false", "STEAD_TEST=exit 3")
+		// stead check prints its findings on stdout and its dev-build note on stderr.
+		checked := slices.ContainsFunc(b.stdout, func(l string) bool { return strings.Contains(l, "hosts/db1/host.yml") })
+		if b.code == 0 || !slices.Equal(b.stderr, []string{"stead action: test failed: nothing built or pushed", ""}) || checked || b.podman != nil {
+			t.Errorf("exit %d, stdout %q, stderr %q, podman calls %q; want a non-zero exit, only the test failure on stderr, no stead check output and no podman call", b.code, b.stdout, b.stderr, b.podman)
+		}
+	})
+
+	t.Run("Test with scan", func(t *testing.T) {
+		b := runAction(t, built{dir: copyValid(t), out: t.TempDir()}, "STEAD_SCAN=true", "STEAD_TEST=true")
+		_, err := os.Stat(filepath.Join(b.out, "grype.log"))
+		if b.code == 0 || !slices.Contains(b.stderr, "stead action: test: not used with scan: true") || b.podman != nil || err == nil {
+			t.Errorf("exit %d, stderr %q, podman calls %q, grype log error %v; want a non-zero exit, the refusal, no podman call and no grype call", b.code, b.stderr, b.podman, err)
+		}
+	})
 
 	t.Run("Scheduled build reads the release branch", func(t *testing.T) {
 		b := runAction(t, moved(t), "STEAD_SCAN=false", "GITHUB_EVENT_NAME=schedule")
