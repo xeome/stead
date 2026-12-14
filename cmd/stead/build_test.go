@@ -347,7 +347,7 @@ func TestBuild(t *testing.T) {
 		b := runBuild(t, devBin, []string{"db"}, nil)
 		for _, want := range []string{
 			"db: stead-update.timer off: no update time in image.yml",
-			"db: stead-secrets.service on: on when the host has secrets/",
+			"db: stead-secrets.service on: runs at every boot",
 			"db: bootc-fetch-apply-updates.timer off: stead-update replaces it",
 		} {
 			if !slices.Contains(b.stdout, want) {

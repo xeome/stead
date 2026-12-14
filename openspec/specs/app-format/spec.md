@@ -79,6 +79,20 @@ An app's `network` SHALL be `own` or `host` when set. An app with `network: host
 - **WHEN** `images/web/apps/abcdefghijklm.yml` sets `network: own` on line 3
 - **THEN** stead prints `images/web/apps/abcdefghijklm.yml:3: network: own needs an app name of at most 12 characters, for the name of its network interface` and exits 1, but the name `abcdefghijkl`, of 12 characters, passes
 
+### Requirement: Secret entries
+Each `secrets` entry SHALL be a bare name `<file>` or a file entry `<file>/<KEY>:<path>`, which mounts the value of `<KEY>` in the host's secret file `<file>` at `<path>` in the container. A file entry SHALL fail at its line when it has no `:` or an empty file or KEY, when KEY does not match `[A-Za-z_][A-Za-z0-9_]*`, when the path does not match `(/[A-Za-z0-9._-]+)+` or holds a `.` or `..` segment, and when `stead-<file>_<KEY>` is over 253 characters.
+
+#### Scenario: Secret entry with a bad KEY
+- **WHEN** an `images/web/apps/site.yml` `secrets` entry on line 17 is `site/1KEY:/run/secrets/k`
+- **THEN** stead prints `images/web/apps/site.yml:17: secrets: site/1KEY:/run/secrets/k: bad KEY 1KEY, want letters, digits and _, not starting with a digit` and exits 1
+
+### Requirement: Secret targets
+A file entry SHALL fail at its line when a volume or an earlier file entry of the same container has the same target path.
+
+#### Scenario: Secret target shared with a volume
+- **WHEN** an `images/web/apps/site.yml` `secrets` entry on line 17 is `site/KEY:/uploads` and a `volumes` entry is `data/uploads:/uploads`
+- **THEN** stead prints `images/web/apps/site.yml:17: secrets: site/KEY:/uploads: /uploads is also the target of data/uploads:/uploads` and exits 1
+
 ### Requirement: Env values
 An `env` value SHALL NOT hold a line break, because Podman reads the env file line by line. An `env` key SHALL NOT be empty, hold `=` or a line break, or start with `#`, a space or a tab, because Podman would read such a line as another key or as a comment. Any other key SHALL pass.
 
@@ -91,7 +105,7 @@ An `env` value SHALL NOT hold a line break, because Podman reads the env file li
 - **THEN** stead prints `images/web/apps/y.yml:7: env: B: the value holds a line break` and exits 1
 
 ### Requirement: Raw quadlet lines
-`quadlet` SHALL map `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line SHALL fail when stead writes its key, with or without spaces around the `=`, except the keys the next requirements name. The list keys `After`, `Requires`, `EnvironmentFile`, `DropCapability` and `PodmanArgs` only add, so each SHALL fail when empty, which clears it. A line that holds a line break or ends in a backslash SHALL fail, because systemd joins it to the next line.
+`quadlet` SHALL map `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line SHALL fail when stead writes its key, with or without spaces around the `=`, except the keys the next requirements name. The list keys `After`, `Requires`, `EnvironmentFile`, `DropCapability`, `PodmanArgs` and `Secret` only add, so each SHALL fail when empty, which clears it. A line that holds a line break or ends in a backslash SHALL fail, because systemd joins it to the next line.
 
 #### Scenario: Raw Volume= line
 - **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `Volume=/srv:/srv`

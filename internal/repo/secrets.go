@@ -140,10 +140,17 @@ func (c *checker) hostSecrets(h *Host, img *Image, rel string) {
 	for _, a := range img.Apps {
 		for _, ct := range a.Containers {
 			for _, n := range ct.Secrets {
-				f := n + ".env.sops"
-				if have[f] == nil && !told[f] {
-					told[f] = true
-					c.fail(rel, 0, "secrets/%s: missing, app %s lists secret %s", f, a.Name, n)
+				file, key, _, isFile := FileSecret(n)
+				f := file + ".env.sops"
+				switch {
+				case have[f] == nil:
+					if !told[f] {
+						told[f] = true
+						c.fail(rel, 0, "secrets/%s: missing, app %s lists secret %s", f, a.Name, file)
+					}
+				case isFile && !slices.Contains(have[f].keys, key) && !told[file+"/"+key]:
+					told[file+"/"+key] = true
+					c.fail(rel, 0, "secrets/%s: %s: missing, app %s lists secret %s/%s", f, key, a.Name, file, key)
 				}
 			}
 		}

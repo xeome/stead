@@ -217,6 +217,17 @@ func varCheck(paths []string) []string {
 func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hostfiles.Unit, error) {
 	registry, _ := repo.Registry(img.Address)
 	s := hostfiles.Settings{Update: img.Update, Registry: registry}
+	for _, a := range img.Apps {
+		for _, c := range a.Containers {
+			for _, e := range c.Secrets {
+				if file, key, _, ok := repo.FileSecret(e); ok {
+					s.SecretFiles = append(s.SecretFiles, file+" "+key)
+				}
+			}
+		}
+	}
+	slices.Sort(s.SecretFiles)
+	s.SecretFiles = slices.Compact(s.SecretFiles)
 	scratch, err := os.MkdirTemp("", "stead-hostfiles")
 	if err != nil {
 		return nil, err

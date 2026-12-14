@@ -55,7 +55,62 @@ func newHost(t *testing.T, s Settings) *host {
 		"STEAD_ROOT=" + h.root,
 		"OUT=" + h.tmp,
 	}
+	writeFile(t, filepath.Join(h.tmp, "bin/podman"), podmanStub, 0o755)
 	return h
+}
+
+const podmanStub = `#!/bin/sh
+d=$OUT/podman-secrets
+mkdir -p "$d"
+echo "$*" >>"$OUT/podman.log"
+[ "$1" = secret ] || exit 64
+case $2 in
+ls)
+	[ "$3 $4" = "--format {{.Name}}" ] || exit 64
+	ls "$d"
+	;;
+rm)
+	shift 2
+	for n; do
+		[ -e "$d/$n" ] || { echo "no such secret: $n" >&2; exit 1; }
+		rm "$d/$n"
+	done
+	;;
+create)
+	[ $# -eq 4 ] && [ "$4" = - ] || exit 64
+	[ -e "$d/$3" ] && { echo "secret name in use: $3" >&2; exit 125; }
+	cat >"$d/$3"
+	;;
+*) exit 64 ;;
+esac
+`
+
+func (h *host) putPodmanSecret(name, value string) {
+	h.t.Helper()
+	writeFile(h.t, filepath.Join(h.tmp, "podman-secrets", name), value, 0o600)
+}
+
+func (h *host) podmanSecrets() map[string]string {
+	h.t.Helper()
+	out := map[string]string{}
+	dir := filepath.Join(h.tmp, "podman-secrets")
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, e := range es {
+		out[e.Name()] = readFile(h.t, filepath.Join(dir, e.Name()))
+	}
+	return out
+}
+
+func (h *host) podmanCalls() []string {
+	h.t.Helper()
+	b, err := os.ReadFile(filepath.Join(h.tmp, "podman.log"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return strings.Split(string(b), "\n")[:strings.Count(string(b), "\n")]
 }
 
 func (h *host) command(rel string, env ...string) *exec.Cmd {
@@ -496,6 +551,74 @@ func TestSecrets(t *testing.T) {
 		}
 	})
 
+	t.Run("Podman secrets follow the image", func(t *testing.T) {
+		h := newHost(t, Settings{SecretFiles: []string{"app URL"}})
+		h.putPodmanSecret("stead-old_K", "old")
+		h.putPodmanSecret("stead-app_URL", "stale")
+		h.putPodmanSecret("other", "theirs")
+		h.addSecret("app", h.sshHostKey(), "URL=new\n")
+		if code := h.run(secrets); code != 0 {
+			t.Fatalf("secrets exits %d, want 0", code)
+		}
+		if got, want := h.podmanSecrets(), map[string]string{"other": "theirs", "stead-app_URL": "new"}; !maps.Equal(got, want) {
+			t.Errorf("podman secrets %q, want %q", got, want)
+		}
+	})
+
+	t.Run("Secret value byte for byte", func(t *testing.T) {
+		h := newHost(t, Settings{SecretFiles: []string{"app URL", "app URL_2"}})
+		h.addSecret("app", h.sshHostKey(), "URL=https://z/api?api_key=a=b \nURL_2=x\n")
+		if code := h.run(secrets); code != 0 {
+			t.Fatalf("secrets exits %d, want 0", code)
+		}
+		if got, want := h.podmanSecrets(), map[string]string{"stead-app_URL": "https://z/api?api_key=a=b ", "stead-app_URL_2": "x"}; !maps.Equal(got, want) {
+			t.Errorf("podman secrets %q, want %q", got, want)
+		}
+	})
+
+	t.Run("Store without stead secrets", func(t *testing.T) {
+		h := newHost(t, Settings{SecretFiles: []string{"app URL"}})
+		h.putPodmanSecret("other", "theirs")
+		h.addSecret("app", h.sshHostKey(), "URL=new\n")
+		if code := h.run(secrets); code != 0 {
+			t.Fatalf("secrets exits %d, want 0", code)
+		}
+		if got, want := h.podmanSecrets(), map[string]string{"other": "theirs", "stead-app_URL": "new"}; !maps.Equal(got, want) {
+			t.Errorf("podman secrets %q, want %q", got, want)
+		}
+		for _, c := range h.podmanCalls() {
+			if strings.HasPrefix(c, "secret rm") {
+				t.Errorf("podman ran %q with no stead secret in the store", c)
+			}
+		}
+	})
+
+	t.Run("Host without secret files", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		if code := h.run(secrets); code != 0 {
+			t.Fatalf("secrets exits %d, want 0", code)
+		}
+		if got := h.podmanSecrets(); len(got) != 0 {
+			t.Errorf("podman secrets %q, want none", got)
+		}
+	})
+
+	for _, tc := range []struct{ name, pair string }{
+		{"KEY missing at boot", "app URL"},
+		{"Secret file missing at boot", "gone URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, Settings{SecretFiles: []string{tc.pair}})
+			h.addSecret("app", h.sshHostKey(), "TOKEN=x\nURL_2=y\n")
+			if code := h.run(secrets); code == 0 {
+				t.Error("secrets exits 0, want a failure")
+			}
+			if got := h.podmanSecrets(); len(got) != 0 {
+				t.Errorf("podman secrets %q, want none", got)
+			}
+		})
+	}
+
 	t.Run("Host key is missing", func(t *testing.T) {
 		h := newHost(t, Settings{})
 		h.addSecret("app", h.sshHostKey(), "TOKEN=s3cret\n")
@@ -520,6 +643,20 @@ func TestSecrets(t *testing.T) {
 		}
 		if exists(filepath.Join(h.root, "run/stead/secrets/app.env")) {
 			t.Error("app.env exists with no host key")
+		}
+	})
+
+	t.Run("Podman fault keeps the registry login", func(t *testing.T) {
+		h := newHost(t, Settings{Registry: "registry.example.com", SecretFiles: []string{"app URL"}})
+		writeFile(t, filepath.Join(h.tmp, "bin/podman"), "#!/bin/sh\nexit 125\n", 0o755)
+		key := h.sshHostKey()
+		h.addSecret("registry", key, "REGISTRY_USER=bot\nREGISTRY_TOKEN=t\n")
+		h.addSecret("app", key, "URL=new\n")
+		if code := h.run(secrets); code == 0 {
+			t.Error("secrets exits 0, want a failure")
+		}
+		if !exists(filepath.Join(h.root, "run/ostree/auth.json")) {
+			t.Error("auth.json is missing after a podman fault")
 		}
 	})
 
@@ -567,6 +704,7 @@ func TestWrite(t *testing.T) {
 			"usr/lib/greenboot/red.d/50-stead-bad-digest.sh":                          0o755,
 			"usr/lib/greenboot/red.d/60-stead-alert.sh":                               0o755,
 			"usr/lib/stead/registry":                                                  0o644,
+			"usr/lib/stead/secret-files":                                              0o644,
 			"usr/lib/systemd/journald.conf.d/50-stead.conf":                           0o644,
 			systemUnits + "greenboot-set-rollback-trigger.service.d/50-shutdown.conf": 0o644,
 			systemUnits + "podman.service.d/50-bootc-store.conf":                      0o644,
@@ -602,6 +740,18 @@ func TestWrite(t *testing.T) {
 		}
 	})
 
+	t.Run("Secrets unit runs at every boot", func(t *testing.T) {
+		dir := t.TempDir()
+		if _, _, err := Write(dir, Settings{Registry: "registry.example.com"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(readFile(t, filepath.Join(dir, systemUnits+"stead-secrets.service")), "\n") {
+			if strings.HasPrefix(line, "Condition") {
+				t.Errorf("stead-secrets.service has %q", line)
+			}
+		}
+	})
+
 	timer := systemUnits + "stead-update.timer"
 	dropIns := systemUnits + "stead-update.service.d"
 	stock := []Unit{{"bootc-fetch-apply-updates.timer", false, "stead-update replaces it"}}
@@ -614,7 +764,7 @@ func TestWrite(t *testing.T) {
 		}
 		want := []Unit{
 			{"stead-update.timer", false, "no update time in image.yml"},
-			{"stead-secrets.service", true, "on when the host has secrets/"},
+			{"stead-secrets.service", true, "runs at every boot"},
 		}
 		if !slices.Equal(units, want) {
 			t.Errorf("units %+v, want %+v", units, want)

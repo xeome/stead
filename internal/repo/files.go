@@ -97,14 +97,25 @@ type Quadlet struct {
 const nameWant = "want lowercase letters, digits and dashes, starting with a letter or digit"
 
 var (
-	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	publishRe = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[0-9.]+):(\d+):(\d+)(?:/(tcp|udp|sctp))?$`)
-	ageRe     = regexp.MustCompile(`^age1[0-9a-z]+$`)
-	addressRe = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$`)
-	volumeRe  = regexp.MustCompile(`^(?:data(?:/[^:]+)?:/[^:]*(?::ro)?|config(?:/[^:]+)?:/[^:]*|/[^:]*:/[^:]*(?::ro)?)$`)
+	nameRe       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	publishRe    = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[0-9.]+):(\d+):(\d+)(?:/(tcp|udp|sctp))?$`)
+	ageRe        = regexp.MustCompile(`^age1[0-9a-z]+$`)
+	addressRe    = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$`)
+	secretKeyRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	secretPathRe = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
+	volumeRe     = regexp.MustCompile(`^(?:data(?:/[^:]+)?:/[^:]*(?::ro)?|config(?:/[^:]+)?:/[^:]*|/[^:]*:/[^:]*(?::ro)?)$`)
 )
 
 func ValidName(s string) bool { return nameRe.MatchString(s) }
+
+func FileSecret(entry string) (file, key, target string, ok bool) {
+	file, rest, ok := strings.Cut(entry, "/")
+	if !ok {
+		return entry, "", "", false
+	}
+	key, target, _ = strings.Cut(rest, ":")
+	return file, key, target, true
+}
 
 func (c *checker) steadFile(wantVersion string, secrets bool) (editorKeys []string) {
 	const rel = "stead.yml"
@@ -351,6 +362,33 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 			}
 		}
 	}
+	targets := map[string]string{}
+	for _, v := range a.Volumes {
+		if f := strings.Split(v, ":"); len(f) > 1 {
+			targets[path.Clean(f[1])] = v
+		}
+	}
+	for i, v := range a.Secrets {
+		file, key, target, ok := FileSecret(v)
+		if !ok {
+			continue
+		}
+		line := lineOf(at(m, "secrets", i), 1)
+		switch {
+		case file == "" || key == "" || target == "":
+			c.fail(rel, line, "secrets: bad secret %s, want <name> or <file>/<KEY>:<path>", v)
+		case !secretKeyRe.MatchString(key):
+			c.fail(rel, line, "secrets: %s: bad KEY %s, want letters, digits and _, not starting with a digit", v, key)
+		case !secretPathRe.MatchString(target) || slices.ContainsFunc(strings.Split(target, "/"), func(s string) bool { return s == "." || s == ".." }):
+			c.fail(rel, line, "secrets: %s: bad path %s, want an absolute path of letters, digits, ., _ and -, with no . or .. segment", v, target)
+		case targets[target] != "":
+			c.fail(rel, line, "secrets: %s: %s is also the target of %s", v, target, targets[target])
+		case len("stead-"+file+"_"+key) > 253:
+			c.fail(rel, line, "secrets: %s: the podman secret name stead-%s_%s is over 253 characters", v, file, key)
+		default:
+			targets[target] = v
+		}
+	}
 	// Podman reads an env file line by line.
 	for _, k := range slices.Sorted(maps.Keys(a.Env)) {
 		if k == "" || strings.ContainsAny(k, "=\r\n") || strings.ContainsAny(k[:1], "# \t") {
@@ -426,6 +464,7 @@ var SteadQuadletKeys = map[string][]podmanFlag{
 	"Image":            nil,
 	"GlobalArgs":       nil,
 	"EnvironmentFile":  nil,
+	"Secret":           nil,
 	"Requires":         nil,
 	"After":            nil,
 	"Restart":          nil,
@@ -438,7 +477,7 @@ var SteadQuadletKeys = map[string][]podmanFlag{
 var privileged = podmanFlag{name: "--privileged", when: func(v string) bool { return v != "false" }}
 
 // The list keys only add to what stead writes.
-var listQuadletKeys = map[string]bool{"After": true, "Requires": true, "EnvironmentFile": true, "DropCapability": true, "PodmanArgs": true}
+var listQuadletKeys = map[string]bool{"After": true, "Requires": true, "EnvironmentFile": true, "DropCapability": true, "PodmanArgs": true, "Secret": true}
 
 // The hardening keys are defaults an app may turn off.
 var hardeningQuadletKeys = map[string]bool{"LockPersonality": true, "RestrictRealtime": true, "RestrictSUIDSGID": true, "NoNewPrivileges": true}

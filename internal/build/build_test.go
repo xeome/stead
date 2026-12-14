@@ -233,6 +233,49 @@ func names(hs []*tar.Header) []string {
 	return out
 }
 
+func tarFile(t *testing.T, p, name string) string {
+	t.Helper()
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for r := tar.NewReader(f); ; {
+		h, err := r.Next()
+		if err != nil {
+			t.Fatalf("%s: no %s: %v", p, name, err)
+		}
+		if h.Name == name {
+			b, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(b)
+		}
+	}
+}
+
+func TestSharedSecretFiles(t *testing.T) {
+	t.Run("File entries of single apps and pod members", func(t *testing.T) {
+		const forum = "images/db/apps/forum.yml"
+		c := shared(t, "db", clean,
+			write("images/db/apps/cache.yml", "image: registry.example.com/cache:1\nmemory: 64M\n"+
+				"secrets: [registry/REGISTRY_USER:/run/secrets/user, forum/FORUM_DB_PASSWORD:/run/secrets/pw]\n"),
+			edited(forum, "    secrets: [forum]\n    quadlet:", "    secrets: [forum, forum/FORUM_DB_PASSWORD:/run/secrets/pw]\n    quadlet:"),
+			edited(forum, "data]\n    secrets: [forum]\n", "data]\n    secrets: [forum, registry/REGISTRY_TOKEN:/run/secrets/token]\n"))
+		got := tarFile(t, filepath.Join(c.dir, "hostfiles.tar"), "usr/lib/stead/secret-files")
+		if want := "forum FORUM_DB_PASSWORD\nregistry REGISTRY_TOKEN\nregistry REGISTRY_USER\n"; got != want {
+			t.Errorf("secret-files holds %q, want %q", got, want)
+		}
+	})
+	t.Run("Image without file entries", func(t *testing.T) {
+		c := shared(t, "db", clean)
+		if got := tarFile(t, filepath.Join(c.dir, "hostfiles.tar"), "usr/lib/stead/secret-files"); got != "" {
+			t.Errorf("secret-files holds %q, want it empty", got)
+		}
+	})
+}
+
 func TestSharedPackages(t *testing.T) {
 	c := shared(t, "web", clean)
 	if !strings.HasPrefix(c.file, "FROM quay.io/fedora/fedora-bootc:44\nRUN ") {

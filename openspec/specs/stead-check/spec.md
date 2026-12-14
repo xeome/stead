@@ -175,11 +175,18 @@ A key name SHALL appear in at most one secret file of a host. A later file that 
 - **THEN** stead prints `hosts/web1/secrets/site.env.sops:1: KEY: also in app.env.sops` and exits 1
 
 ### Requirement: App secrets present
-For a host that passes its checks, on an image that passes, `hosts/<host>/secrets/` SHALL hold `<name>.env.sops` for each secret that an app of the image lists, pod members included. A missing one SHALL fail as `hosts/<host>/host.yml: secrets/<name>.env.sops: missing, app <app> lists secret <name>`.
+For a host that passes its checks, on an image that passes, `hosts/<host>/secrets/` SHALL hold `<name>.env.sops` for each secret that an app of the image lists, pod members included. A missing one SHALL fail as `hosts/<host>/host.yml: secrets/<name>.env.sops: missing, app <app> lists secret <name>`, once per file.
 
 #### Scenario: App secret missing on a host
 - **WHEN** app `site` of image `web` lists `secrets: [site]` and host `web1-test` of image `web` has no `secrets/site.env.sops`
 - **THEN** stead prints `hosts/web1-test/host.yml: secrets/site.env.sops: missing, app site lists secret site` and exits 1
+
+### Requirement: App secret keys present
+For a host that passes its checks, on an image that passes, the key names of `hosts/<host>/secrets/<name>.env.sops` SHALL hold `<KEY>` for each file entry `<name>/<KEY>:<path>` that an app lists, when that file is there. A missing KEY SHALL fail once per pair as `hosts/<host>/host.yml: secrets/<name>.env.sops: <KEY>: missing, app <app> lists secret <name>/<KEY>`.
+
+#### Scenario: App secret KEY missing on a host
+- **WHEN** app `site` of image `web` lists `secrets: [site/URL:/run/secrets/url]` and `hosts/web1/secrets/site.env.sops` holds no `URL` key
+- **THEN** stead prints `hosts/web1/host.yml: secrets/site.env.sops: URL: missing, app site lists secret site/URL` and exits 1
 
 ### Requirement: Registry login present
 For a host that passes its checks, on an image that passes and does not set `public: true`, `hosts/<host>/secrets/` SHALL hold `registry.env.sops` with the keys `REGISTRY_USER` and `REGISTRY_TOKEN`, because the secrets unit fails the boot without them. A missing file SHALL fail as `hosts/<host>/host.yml: secrets/registry.env.sops: missing, because image <image> does not set public: true`, and a missing key as `hosts/<host>/host.yml: secrets/registry.env.sops: <key>: missing`.

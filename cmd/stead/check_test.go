@@ -125,6 +125,7 @@ func TestCheck(t *testing.T) {
 		yubikey      = "age1yubikey1qwt50d05nh5vutpdzmlg5wn80xq5negm4uj9ghv0snvdd3yysf5yw3rhl3t"
 		otherAge     = "age1lggyhqrw2nlhcxprm67z43rta597azn8gknawjehu9d9dl0jq3yqqvfafg"
 	)
+	long := strings.Repeat("K", 243) // stead-site_ and 243 make 254 characters
 	tests := []struct {
 		name string
 		muts []mutation
@@ -272,6 +273,8 @@ func TestCheck(t *testing.T) {
 			"hosts/db1/rootfs/usr/lib/stead/registry: stead generates this file for host db1",
 			"layers/base/rootfs/usr/libexec/stead/update: stead generates this file for image web",
 		}},
+		{"rootfs file at the secret-files path", []mutation{write("hosts/db1/rootfs/usr/lib/stead/secret-files", "x K\n")},
+			[]string{"hosts/db1/rootfs/usr/lib/stead/secret-files: stead generates this file for host db1"}},
 		{"rootfs timer in an image without an update time", []mutation{
 			write("images/db/rootfs/usr/lib/systemd/system/stead-update.timer", "[Timer]\nOnCalendar=daily\n"),
 		}, []string{"images/db/rootfs/usr/lib/systemd/system/stead-update.timer: stead generates this file for image db"}},
@@ -410,6 +413,15 @@ func TestCheck(t *testing.T) {
 			[]string{"hosts/web1/secrets/site.env.sops:1: KEY: also in app.env.sops"}},
 		{"App secret missing on a host", []mutation{remove("hosts/web1-test/secrets/site.env.sops")},
 			[]string{"hosts/web1-test/host.yml: secrets/site.env.sops: missing, app site lists secret site"}},
+		{"Secret file entry with a KEY that every host holds", []mutation{replace(site, "secrets: [site]", "secrets: [site/KEY:/run/secrets/key, site]")}, nil},
+		{"App secret KEY missing on a host", []mutation{replace(site, "secrets: [site]", "secrets: [site/KEY:/run/secrets/key, site/URL:/run/secrets/url, site/URL:/run/url]")}, []string{
+			"hosts/web1-test/host.yml: secrets/site.env.sops: URL: missing, app site lists secret site/URL",
+			"hosts/web1/host.yml: secrets/site.env.sops: URL: missing, app site lists secret site/URL",
+		}},
+		{"Secret file missing for a file entry", []mutation{replace(site, "secrets: [site]", "secrets: [site/KEY:/run/secrets/key, site/URL:/run/secrets/url]"), remove("hosts/web1-test/secrets/site.env.sops")}, []string{
+			"hosts/web1-test/host.yml: secrets/site.env.sops: missing, app site lists secret site",
+			"hosts/web1/host.yml: secrets/site.env.sops: URL: missing, app site lists secret site/URL",
+		}},
 		{"Pod secret missing on a host", []mutation{remove("hosts/db1/secrets/forum.env.sops")},
 			[]string{"hosts/db1/host.yml: secrets/forum.env.sops: missing, app forum lists secret forum"}},
 		{"Private registry without its login", []mutation{remove("hosts/db1/secrets/registry.env.sops")},
@@ -469,6 +481,29 @@ func TestCheck(t *testing.T) {
 		}, nil},
 		{"Raw Volume= line", []mutation{replace(site, "AddCapability=CHOWN", "Volume=/srv:/srv")},
 			[]string{"images/web/apps/site.yml:21: quadlet: Volume= is set by stead"}},
+		{"Raw Secret= line", []mutation{replace(site, "AddCapability=CHOWN", "Secret=tok,type=env,target=TOK")}, nil},
+		{"Empty raw Secret= line", []mutation{replace(site, "AddCapability=CHOWN", "Secret=")},
+			[]string{"images/web/apps/site.yml:21: quadlet: an empty Secret= clears what stead sets"}},
+		{"Secret entry with a bad KEY", []mutation{replace(site, "secrets: [site]", "secrets: [site/1KEY:/run/secrets/k]")},
+			[]string{"images/web/apps/site.yml:17: secrets: site/1KEY:/run/secrets/k: bad KEY 1KEY, want letters, digits and _, not starting with a digit"}},
+		{"Malformed secret entries", []mutation{replace(site, "secrets: [site]", "secrets:\n  - site/KEY\n  - /KEY:/k\n  - site/:/k\n  - site/KEY:/run/k\n  - site:x/KEY\n")}, []string{
+			"images/web/apps/site.yml:18: secrets: bad secret site/KEY, want <name> or <file>/<KEY>:<path>",
+			"images/web/apps/site.yml:19: secrets: bad secret /KEY:/k, want <name> or <file>/<KEY>:<path>",
+			"images/web/apps/site.yml:20: secrets: bad secret site/:/k, want <name> or <file>/<KEY>:<path>",
+			"images/web/apps/site.yml:22: secrets: bad secret site:x/KEY, want <name> or <file>/<KEY>:<path>",
+		}},
+		{"Secret entries with bad paths", []mutation{replace(site, "secrets: [site]", "secrets:\n  - site/KEY:run/k\n  - site/KEY:/run/../k\n  - site/KEY:/run/./k\n  - site/KEY:/run/k/\n")}, []string{
+			"images/web/apps/site.yml:18: secrets: site/KEY:run/k: bad path run/k, want an absolute path of letters, digits, ., _ and -, with no . or .. segment",
+			"images/web/apps/site.yml:19: secrets: site/KEY:/run/../k: bad path /run/../k, want an absolute path of letters, digits, ., _ and -, with no . or .. segment",
+			"images/web/apps/site.yml:20: secrets: site/KEY:/run/./k: bad path /run/./k, want an absolute path of letters, digits, ., _ and -, with no . or .. segment",
+			"images/web/apps/site.yml:21: secrets: site/KEY:/run/k/: bad path /run/k/, want an absolute path of letters, digits, ., _ and -, with no . or .. segment",
+		}},
+		{"Secret target shared with a volume", []mutation{replace(site, "secrets: [site]", "secrets: [site/KEY:/uploads]"), replace(site, "data/uploads:/uploads", "data/uploads:/uploads/")},
+			[]string{"images/web/apps/site.yml:17: secrets: site/KEY:/uploads: /uploads is also the target of data/uploads:/uploads/"}},
+		{"Two secret entries with one target", []mutation{replace(site, "secrets: [site]", "secrets:\n  - site/KEY:/run/k\n  - site/OTHER:/run/k\n")},
+			[]string{"images/web/apps/site.yml:19: secrets: site/OTHER:/run/k: /run/k is also the target of site/KEY:/run/k"}},
+		{"Secret entry with a long podman name", []mutation{replace(site, "secrets: [site]", "secrets: [site/"+long+":/k]")},
+			[]string{"images/web/apps/site.yml:17: secrets: site/" + long + ":/k: the podman secret name stead-site_" + long + " is over 253 characters"}},
 		{"Raw quadlet section that does not exist", []mutation{replace(site, "  Service:", "  Install:")},
 			[]string{"images/web/apps/site.yml:22: Install: unknown key"}},
 		{"Pod with every key", []mutation{write(forum, "host_port: 8080\nport: 3000\npublish: [\"0.0.0.0:2222:22\"]\nnetwork: own\nrollback: true\nautostart: true\ncontainers:\n  - image: registry.example.com/forum:2\n    name: app\n    health: http://127.0.0.1:8080/health\n    memory: 256M\n    cpus: 0.5\n    volumes: [data/files:/files, config/forum.ini:/etc/forum.ini]\n    env: {FORUM_DB: postgres}\n    secrets: [forum]\n    quadlet:\n      Container: [\"AddCapability=CHOWN\"]\n  - image: registry.example.com/postgres:16\n    name: db\n    memory: 512M\n    volumes: [data/postgres:/var/lib/postgresql/data]\n    secrets: [forum]\n")}, nil},

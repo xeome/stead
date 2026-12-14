@@ -335,7 +335,14 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 				k = append(k, "EnvironmentFile=/"+file)
 			}
 			for _, s := range c.Secrets {
-				k = append(k, "EnvironmentFile=/run/stead/secrets/"+s+".env")
+				if _, _, _, ok := repo.FileSecret(s); !ok {
+					k = append(k, "EnvironmentFile=/run/stead/secrets/"+s+".env")
+				}
+			}
+			for _, s := range c.Secrets {
+				if file, key, target, ok := repo.FileSecret(s); ok {
+					k = append(k, "Secret=stead-"+file+"_"+key+",type=mount,target="+target)
+				}
 			}
 			for _, v := range c.Volumes {
 				mount, dataDir := volume(img.DataRoot, a.Name, v)

@@ -124,7 +124,7 @@ A host build SHALL NOT enable or verify a unit that the host's `rootfs/` masks, 
 
 #### Scenario: Build of an image without an update time
 - **WHEN** the user runs `stead build db` and `images/db/image.yml` has no `update`
-- **THEN** stead prints `db: stead-update.timer off: no update time in image.yml`, `db: stead-secrets.service on: on when the host has secrets/` and `db: bootc-fetch-apply-updates.timer off: stead-update replaces it`
+- **THEN** stead prints `db: stead-update.timer off: no update time in image.yml`, `db: stead-secrets.service on: runs at every boot` and `db: bootc-fetch-apply-updates.timer off: stead-update replaces it`
 
 ### Requirement: Data root label
 The shared build SHALL give `data_root` and everything below it the SELinux label `container_file_t` with `semanage fcontext`, with each regular-expression character of `data_root` escaped, because an app's data folder is mounted without a relabel.

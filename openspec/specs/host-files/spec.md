@@ -45,11 +45,30 @@ When `stead-update.service` fails, `stead-alert@stead-update.service.service` SH
 - **THEN** `20-good` runs with `warning`, `stead-update.service` and lines 11 to 60 of the journal
 
 ### Requirement: Secrets unit
-`stead-secrets.service` SHALL run only when `/usr/share/stead/secrets` holds a file. It SHALL decrypt each `/usr/share/stead/secrets/<name>.env.sops` with the host's SSH key, `/etc/ssh/ssh_host_ed25519_key`, to `/run/stead/secrets/<name>.env`, mode 0600, in a folder of mode 0700. It SHALL NOT wait for the key: without it the unit fails at once.
+`stead-secrets.service` SHALL run at every boot. It SHALL decrypt each `/usr/share/stead/secrets/<name>.env.sops` with the host's SSH key, `/etc/ssh/ssh_host_ed25519_key`, to `/run/stead/secrets/<name>.env`, mode 0600, in a folder of mode 0700. It SHALL NOT wait for the key: without it the unit fails at once.
 
 #### Scenario: App secrets are decrypted
 - **WHEN** `/usr/share/stead/secrets/app.env.sops` holds `TOKEN=s3cret` encrypted for the public key of `/etc/ssh/ssh_host_ed25519_key`
 - **THEN** `/run/stead/secrets/app.env` holds `TOKEN=s3cret` and has mode 0600
+
+### Requirement: Podman secrets
+After it decrypts and writes the registry login, the secrets unit SHALL remove each podman secret whose name starts with `stead-`. After it decrypts, for each file entry `<file>/<KEY>:<path>` that an app of the image lists, pod members included, it SHALL create the podman secret `stead-<file>_<KEY>`. The secret holds the text after the first `=` of KEY's line in `<file>.env`, byte for byte. A file or a KEY that is missing at boot SHALL fail the unit.
+
+#### Scenario: Podman secrets follow the image
+- **WHEN** the podman secret store holds `stead-old_K`, `stead-app_URL` with the value `stale`, and `other`, an app lists `app/URL:/run/secrets/url`, and `app.env` holds `URL=new`
+- **THEN** the store holds exactly `other` and `stead-app_URL` with the value `new`
+
+#### Scenario: Secret value byte for byte
+- **WHEN** an app lists `app/URL:/run/secrets/url` and `app/URL_2:/run/secrets/url2`, and `app.env` holds `URL=https://z/api?api_key=a=b `, which ends in a space, and `URL_2=x`
+- **THEN** `stead-app_URL` holds exactly `https://z/api?api_key=a=b `, with no line break
+
+#### Scenario: KEY missing at boot
+- **WHEN** an app lists `app/URL:/run/secrets/url` and `app.env` holds `TOKEN=x` and `URL_2=y`
+- **THEN** the unit fails and creates no podman secret
+
+#### Scenario: Podman fault keeps the registry login
+- **WHEN** podman fails at boot and the host has `registry.env`
+- **THEN** `/run/ostree/auth.json` is written and the unit fails
 
 ### Requirement: Registry login
 When the secrets include `registry.env`, the secrets unit SHALL write `/run/ostree/auth.json`, mode 0600, with one login for the registry of the image's `address`: everything before the first `/`, port included. The login SHALL be `REGISTRY_USER` and `REGISTRY_TOKEN` from `registry.env`, read as text and never run as shell.
@@ -77,7 +96,7 @@ The image SHALL hold `stead-update.timer` only when its `image.yml` sets `update
 
 #### Scenario: Image without an update time
 - **WHEN** `images/db/image.yml` has no `update`
-- **THEN** the image holds no `stead-update.timer`, and stead reports `stead-update.timer` off with `no update time in image.yml` and `stead-secrets.service` on with `on when the host has secrets/`
+- **THEN** the image holds no `stead-update.timer`, and stead reports `stead-update.timer` off with `no update time in image.yml` and `stead-secrets.service` on with `runs at every boot`
 
 #### Scenario: Stock update timer is disabled
 - **WHEN** stead writes the host files of an image, with or without `update` in its `image.yml`

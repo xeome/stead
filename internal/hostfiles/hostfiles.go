@@ -18,8 +18,9 @@ const unitDir = "usr/lib/systemd/system/"
 
 type Settings struct {
 	// Update is image.yml's update, a systemd OnCalendar value.
-	Update   string
-	Registry string
+	Update      string
+	Registry    string
+	SecretFiles []string
 }
 
 type Unit struct {
@@ -37,7 +38,11 @@ func Paths(s Settings) []string {
 }
 
 func contents(s Settings) (out map[string][]byte, timer Unit, err error) {
-	out = map[string][]byte{"usr/lib/stead/registry": []byte(s.Registry + "\n")}
+	var pairs strings.Builder
+	for _, p := range s.SecretFiles {
+		pairs.WriteString(p + "\n")
+	}
+	out = map[string][]byte{"usr/lib/stead/registry": []byte(s.Registry + "\n"), "usr/lib/stead/secret-files": []byte(pairs.String())}
 	err = fs.WalkDir(files, "files", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -65,7 +70,7 @@ func Write(dir string, s Settings) (units, disable []Unit, err error) {
 			return nil, nil, err
 		}
 	}
-	return []Unit{timer, {"stead-secrets.service", true, "on when the host has secrets/"}},
+	return []Unit{timer, {"stead-secrets.service", true, "runs at every boot"}},
 		[]Unit{{"bootc-fetch-apply-updates.timer", false, "stead-update replaces it"}}, nil
 }
 

@@ -12,11 +12,18 @@ A single-container app `<app>` SHALL become `/usr/share/containers/systemd/<app>
 - **THEN** `site.container` holds `ContainerName=site` and `Pull=never`, and `AddCapability=CHOWN` is the last line of `[Container]`
 
 ### Requirement: App keys in the unit
-A container unit SHALL hold `Memory=` from `memory`, `PodmanArgs=--cpus=` from `cpus`, and for each `secrets` name `x` the line `EnvironmentFile=/run/stead/secrets/x.env` with `Requires=stead-secrets.service` and `After=stead-secrets.service`. A key that the app does not set SHALL add no line.
+A container unit SHALL hold `Memory=` from `memory`, `PodmanArgs=--cpus=` from `cpus`, and for each bare `secrets` name `x` the line `EnvironmentFile=/run/stead/secrets/x.env`. Any `secrets` entry SHALL add `Requires=stead-secrets.service` and `After=stead-secrets.service`. A key that the app does not set SHALL add no line.
 
 #### Scenario: App with neither host_port nor secrets
 - **WHEN** app `y` sets only `image` and `memory: 64M`
 - **THEN** `y.container` holds `Memory=64M`, and no `[Unit]` section, `PublishPort=` line or `PodmanArgs=--cpus=` line
+
+### Requirement: Secret file entries in the unit
+For each file entry `x/KEY:/path` in `secrets`, a container unit SHALL hold `Secret=stead-x_KEY,type=mount,target=/path` and no `EnvironmentFile=` line for that entry. These lines SHALL come in list order, after stead's own `EnvironmentFile=` lines and before the raw quadlet lines.
+
+#### Scenario: App with a secret file entry
+- **WHEN** app `site` lists `secrets: [site/KEY:/run/secrets/key, site]`
+- **THEN** `site.container` holds `EnvironmentFile=/run/stead/secrets/site.env` and then `Secret=stead-site_KEY,type=mount,target=/run/secrets/key`, and no other secrets line
 
 ### Requirement: Env file
 The `env` keys of a container SHALL go to the file `/usr/share/stead/env/<container>.env`, one `KEY=value` line per key with the value byte for byte. The unit SHALL name that file in an `EnvironmentFile=` line and hold no `Environment=` line, because Podman reads an env file without any quoting or expansion.

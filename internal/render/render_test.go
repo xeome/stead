@@ -122,6 +122,9 @@ func text(t *testing.T, tree render.Tree, p string) string {
 
 func lines(s string) []string { return strings.Split(s, "\n") }
 
+// The file entry comes first, so the unit shows that its Secret= line follows every EnvironmentFile= line.
+var fileEntry = replace(site, "secrets: [site]", "secrets: [site/KEY:/run/secrets/key, site]")
+
 var siteUnit = `[Unit]
 Requires=stead-secrets.service
 After=stead-secrets.service
@@ -218,6 +221,12 @@ func TestImageFiles(t *testing.T) {
 		absent []string
 	}{
 		{name: "Single app becomes a container unit", image: "web", files: map[string]string{units + "site.container": siteUnit}},
+		{name: "App with a secret file entry", image: "web", muts: []mutation{fileEntry}, files: map[string]string{units + "site.container": strings.Replace(siteUnit,
+			"EnvironmentFile=/run/stead/secrets/site.env\n",
+			"EnvironmentFile=/run/stead/secrets/site.env\nSecret=stead-site_KEY,type=mount,target=/run/secrets/key\n", 1)}},
+		{name: "App with only a secret file entry", image: "web",
+			muts: []mutation{write(y, "image: registry.example.com/y:1\nmemory: 64M\nsecrets: [site/KEY:/run/k]\n")},
+			path: units + "y.container", lines: []string{"Requires=stead-secrets.service", "After=stead-secrets.service"}},
 		{name: "App with autostart: false", image: "web",
 			muts: []mutation{replace(y, "memory: 64M\n", "memory: 64M\nautostart: false\n")},
 			path: units + "y.container", lines: []string{"Restart=on-failure"},
@@ -508,7 +517,7 @@ func quadlet(t *testing.T, tree render.Tree) string {
 }
 
 func TestQuadletAcceptsTheUnits(t *testing.T) {
-	r := load(t)
+	r := load(t, fileEntry)
 	for _, name := range slices.Sorted(maps.Keys(r.Images)) {
 		t.Run(name, func(t *testing.T) {
 			levels, fails := render.Image(r, name, pin)
@@ -624,7 +633,7 @@ func TestWriteFolderModes(t *testing.T) {
 // The check denies a raw quadlet key from repo.SteadQuadletKeys, so every key
 // that render writes into a container unit has to be in that table.
 func TestSteadQuadletKeys(t *testing.T) {
-	r := load(t)
+	r := load(t, fileEntry)
 	own := map[string][]string{}
 	for _, img := range r.Images {
 		for _, a := range img.Apps {
@@ -639,7 +648,7 @@ func TestSteadQuadletKeys(t *testing.T) {
 	}
 	parsed := 0
 	for _, name := range slices.Sorted(maps.Keys(r.Images)) {
-		tree := image(t, name)
+		tree := image(t, name, fileEntry)
 		for _, p := range slices.Sorted(maps.Keys(tree)) {
 			unit, ok := strings.CutPrefix(p, units)
 			if !ok || !strings.HasSuffix(unit, ".container") {
