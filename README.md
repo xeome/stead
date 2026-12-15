@@ -1,19 +1,52 @@
 # stead
 
-stead builds bootable host images from a git repo of YAML files. Each image is a Fedora bootc system that runs your apps as Podman Quadlets, with their secrets encrypted to each host's SSH key by sops. `stead check` validates the repo, `stead build` builds one shared image per image and one thin image per host with podman, and `stead push` pushes them, refusing an image whose stead folder differs from the tip of the release branch on origin, except for a test host. Each host updates itself from the registry on a schedule. The same CLI runs as a GitHub action, `uses: xeome/stead@v<version>`, which builds and pushes on a schedule and scans the images for known-exploited vulnerabilities.
+[![CI](https://github.com/xeome/stead/actions/workflows/ci.yml/badge.svg)](https://github.com/xeome/stead/actions/workflows/ci.yml)
+
+stead turns a git repo of YAML files into bootable host images. Each host runs [Fedora bootc](https://docs.fedoraproject.org/en-US/bootc/), and its apps run as Podman Quadlets. Each host updates itself from your registry and rolls back when a new image fails its health checks.
+
+> [!WARNING]
+> stead is alpha software. It already runs real hosts, but the repo format, the commands and the defaults can still change, and a minor release can break your repo with no alias for an old key. Pin the version, read the release notes before you upgrade, and try changes on a test host first.
+
+## How it works
+
+- **One repo describes the fleet.** `images/` holds the images and their apps, `hosts/` holds the machines, and `layers/` and `plugins/` hold shared parts.
+- **One image per host.** `stead build` builds one shared image per image and a thin image per host on top of it. The app images are pinned by digest, so a host gets exactly what was built.
+- **Secrets are encrypted to each host.** Secrets are [sops](https://github.com/getsops/sops) files, encrypted to the host's SSH host key and your own age key. The host decrypts them at boot.
+- **Only the release branch ships.** `stead push` refuses an image that was not built from the tip of the release branch on origin. Only a host marked `test_host: true` skips this check.
+- **Hosts update themselves.** At the update time you set, a host downloads its new image and reboots into it. [greenboot](https://github.com/fedora-iot/greenboot) checks the apps after the reboot. A failed boot rolls back, and the host never applies that image again.
+- **CI does the routine work.** A GitHub Action checks, builds and pushes on a schedule, and scans the images for known-exploited vulnerabilities.
+
+## Requirements
+
+On the machine that builds:
+
+- git
+- podman 5.1 or newer
+- skopeo
+- age, for `stead init`
+- sops, when you have secrets. Use sops 3.12 or newer with a key from age-keygen 1.4.
+- systemd-analyze (optional), which `stead check` uses to check update times
+
+For each host, you need a Linux machine that you can reach as root over SSH. stead installs over the running system, and the install erases the machine's current system.
+
+## Install
+
+Download a release archive for linux/amd64 or linux/arm64 from [Releases](https://github.com/xeome/stead/releases), or install with Go:
+
+```text
+go install github.com/xeome/stead/cmd/stead@latest
+```
 
 ## Quickstart
 
-1. Install git, age, podman 5.1 or newer and skopeo on the build machine. [Requirements](#requirements) lists what each one is for.
-2. Install stead: download `stead_<version>_linux_amd64.tar.gz` or `stead_<version>_linux_arm64.tar.gz` from a GitHub release, or run `go install github.com/xeome/stead/cmd/stead@v<version>`.
-3. Start the repo. `stead init` writes `stead.yml` with your age key as the editor key, making the key when you have none, and the workflows `.github/workflows/build.yml` and `.github/workflows/scan.yml`:
+1. Start a repo. `stead init` writes `stead.yml` with your age key as the editor key, and makes a key if you have none. It also writes two GitHub workflows, `build.yml` and `scan.yml`. Use `--no-ci` if you don't want them.
 
 ```text
 git init infra && cd infra
 stead init
 ```
 
-4. Add one image. `public: true` says the registry serves the image without a login, so the host needs no registry secret. stead does not change the registry: make the registry repository allow pulls without a login, because some registries, such as ghcr.io, make a newly pushed package private. Or drop `public: true` and, after step 6 adds web1, add the registry secret with `stead secret edit web1 registry`, which needs sops; the file must hold `REGISTRY_USER` and `REGISTRY_TOKEN`. `update` is when the host updates: each update reboots the host into the new image at that time:
+2. Add an image. `update` is when hosts of this image update and reboot. `public: true` means hosts pull without a login. See [Security](#security) before you use it.
 
 ```yaml
 # images/web/image.yml
@@ -23,7 +56,7 @@ public: true
 update: Sun 04:00
 ```
 
-5. Add one app to the image. An app's `host_port` binds 127.0.0.1 only, while `publish:` binds the address it names, such as `0.0.0.0:443:8443`. An app with `network: host` publishes nothing: its `host_port` is the port the app itself listens on, on the addresses it binds:
+3. Add an app. `host_port` binds 127.0.0.1 only. Use `publish:` to expose a port on another address, such as `0.0.0.0:443:8443`.
 
 ```yaml
 # images/web/apps/web.yml
@@ -33,7 +66,7 @@ host_port: 8080
 memory: 256M
 ```
 
-6. Add one host. `ssh_host_key` is the SSH host key of the machine that becomes the host; `ssh-keyscan -t ed25519 <machine> 2>/dev/null | grep -v '^#' | cut -d' ' -f2-` prints it:
+4. Add a host. `ssh_host_key` is the machine's SSH host key. `ssh-keyscan -t ed25519 <machine>` prints it.
 
 ```yaml
 # hosts/web1/host.yml
@@ -42,7 +75,7 @@ hostname: web1.example.com
 ssh_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu/XRV//HL7LRji1wEWTgC8uDU0xhYe7N7IjEX root@web1
 ```
 
-7. Check the repo, commit it and push the commit to origin. stead push compares each image with the tip of the release branch on origin, which is the branch origin's HEAD names unless `stead.yml` sets `release_branch`:
+5. Check, commit and push. stead treats origin's default branch as the release branch, unless `stead.yml` sets `release_branch`.
 
 ```text
 stead check
@@ -51,88 +84,58 @@ git remote add origin git@example.com:you/infra.git
 git push -u origin HEAD
 ```
 
-8. Log in to the registry, then install the host. `stead install` builds and pushes the image of `web1`, then prints the steps to run as root on the machine:
+6. Install the host. `stead install` builds and pushes the host's image, then prints the commands to run as root on the machine.
 
 ```text
 podman login registry.example.com
 stead install web1
 ```
 
-## Files
+To add a secret, run `stead secret edit <host> <name>`. For a private registry, drop `public: true` and add a `registry` secret that holds `REGISTRY_USER` and `REGISTRY_TOKEN`.
 
-| File | Spec |
+## Repo layout
+
+| Path | Reference |
 | --- | --- |
 | `stead.yml` | [stead-yml](openspec/specs/stead-yml/spec.md) |
 | `images/<image>/image.yml` | [image-yml](openspec/specs/image-yml/spec.md) |
 | `images/<image>/apps/<app>.yml`, `layers/<layer>/apps/<app>.yml` | [app-format](openspec/specs/app-format/spec.md) |
 | `hosts/<host>/host.yml` | [host-yml](openspec/specs/host-yml/spec.md) |
 | `hosts/<host>/secrets/<name>.env.sops` | [stead-secret](openspec/specs/stead-secret/spec.md) |
-| `plugins/<plugin>/` and `plugins:` in `image.yml` | [plugins](openspec/specs/plugins/spec.md), [caddy](openspec/specs/caddy/spec.md) |
-| `layers/`, `rootfs/` and the repo tree | [repo-layout](openspec/specs/repo-layout/spec.md), [image-content](openspec/specs/image-content/spec.md) |
-| `.github/workflows/build.yml`, `.github/workflows/scan.yml` | [stead-init](openspec/specs/stead-init/spec.md), [stead-ci](openspec/specs/stead-ci/spec.md) |
+| `plugins/<plugin>/` | [plugins](openspec/specs/plugins/spec.md), [caddy](openspec/specs/caddy/spec.md) |
+| `layers/`, `rootfs/` | [repo-layout](openspec/specs/repo-layout/spec.md), [image-content](openspec/specs/image-content/spec.md) |
 
-## Requirements
+The specs in [openspec/specs](openspec/specs) are the full reference for every file and command.
 
-| Need | When | Enforced by |
-| --- | --- | --- |
-| podman 5.1.0 or newer | `stead build`, `stead push` and `stead install`, on the build machine; `podman login` to the registry | `cmd/stead/build.go` `buildImages`, the podman version check; `cmd/stead/push.go` `pushHost` runs `podman image inspect` and `podman push` |
-| skopeo | `stead build` and `stead install`, which pin the app images with it | `cmd/stead/build.go` `buildImages` |
-| systemd-analyze | `stead check` of an image that sets `update`; without it, check skips the update-time check and prints a warning to stderr | `internal/repo/files.go` `imageFile`; `cmd/stead/main.go` `check` warns |
-| age (`age-keygen`) | `stead init`, even for a repo with no secrets | `cmd/stead/init.go` `editorKeys` |
-| A clean git tree | `stead build`; a dirty tree builds images with no revision label, which `stead push` refuses | `cmd/stead/build.go` `source` warns; `cmd/stead/push.go` `pushHost` refuses |
-| sops | Any secret that an app, a plugin or Caddy lists, and the registry login of a host whose image does not set `public: true` | `internal/repo/secrets.go` `hostSecrets` requires the files; `internal/secrets/secrets.go` `run` runs sops |
-| sops 3.12 or newer | Editing secrets with an age key that age-keygen 1.4 made; `stead init` prints this note, and nothing checks it | `cmd/stead/init.go` `initRepo` |
-| origin's HEAD names a branch | `stead push`, `stead install` and `stead release-tip` | `cmd/stead/push.go` `releaseTip` |
-| A Linux machine with podman and an SSH key for root, that does not already run bootc; such a host moves with `bootc switch` | The machine that `stead install` puts a host on | [stead-install](openspec/specs/stead-install/spec.md) |
-| `permissions: packages: write` | `build.yml` | `cmd/stead/init.go` `buildYml` |
-| `permissions: packages: read` | `scan.yml` | `cmd/stead/init.go` `scanYml` |
-| One registry across every image `address` | The action, which logs in to one registry | `scripts/action.sh` `login` |
+## GitHub Action
 
-## The action
-
-`stead init` writes two workflows that call the action: `build.yml` checks, builds and pushes every host; `scan.yml` sets `scan: true`.
+`stead init` writes two workflows that use the action `xeome/stead@v<version>`. `build.yml` checks, builds and pushes every host, and needs `packages: write`. `scan.yml` scans the images and needs `packages: read`. Scheduled runs build the tip of the release branch.
 
 | Input | Default | Use |
 | --- | --- | --- |
-| `scan` | `false` | Scan each image through its first host by name, and the app images that host image binds, for known-exploited vulnerabilities, in place of the build and push. |
-| `test` | `""` | A bash command, run as `bash -e -c` in the workspace on the commit the action builds, before `stead check`. When it fails, nothing is built or pushed. Its environment holds the registry password as `STEAD_PASSWORD`. Not used with `scan: true`. |
+| `scan` | `false` | Scan the images for known-exploited vulnerabilities, instead of building and pushing. |
+| `test` | `""` | A bash command to run before `stead check`. If it fails, nothing is built. It gets the registry password as `STEAD_PASSWORD`. |
 | `username` | `${{ github.actor }}` | The registry username. |
 | `password` | `${{ github.token }}` | The registry password or token. |
 
-`build.yml` needs `packages: write` and `scan.yml` needs `packages: read`, as the [Requirements](#requirements) state. A scheduled run, and a manual run started on the default branch, check out the tip of the release branch on origin before they read any file, so they build and scan the release branch ([stead-ci](openspec/specs/stead-ci/spec.md), "Run on the default branch uses the release branch").
+All images must use one registry, because the action logs in to one registry. See [stead-ci](openspec/specs/stead-ci/spec.md) for the details.
 
-## Upgrading
+## Updates and rollback
 
-Change `version` in `stead.yml` and both `uses: xeome/stead@v<version>` lines in one commit: `stead check` fails when `stead.yml` does not name the CLI's version ([stead-check](openspec/specs/stead-check/spec.md), "Version match"). In 0.x, a minor release can break the repo format, and an old key gets no alias. The release notes list the commit subjects since the last release, so read them for renamed keys before you upgrade.
+Every change reaches a host as a new image and a reboot, including a one-line config change. This is how bootc works, and it means each host always runs a whole image that was built and tested as one unit.
 
-## What push refuses
+Today, every host of an image updates at the same `update` time. stead doesn't stagger hosts yet, so give hosts that must not reboot together different images, or leave `update` unset and roll out by hand.
 
-`stead push` first runs `stead check`, then reads the release branch on origin, then checks each host image (`cmd/stead/push.go`). It exits 1 on any refusal.
+## Security
 
-These errors stop the whole push before any host is checked. stead prints each one as `stead: <error>`:
+- Secrets in an image are encrypted, but the image holds everything else in plain text: app configs, env files, and the host names, which are the image tags. With `public: true`, anyone who can reach the registry can read all of that.
+- A secret is only as safe as the host's SSH host key. Old images keep old encrypted copies, so after a host key leaks, rotate the secrets themselves, not only the key.
 
-- The repo fails `stead check`. Fix what it prints.
-- `git ls-remote --symref origin HEAD: exit status 128`: the repo has no origin, or git cannot reach origin or log in to it. Run `git ls-remote origin` to see git's error.
-- `origin's HEAD names no branch`: point origin's HEAD at the release branch, as the message says.
-- `git fetch origin <branch>: ...`: git cannot fetch origin's HEAD branch, or the release branch that `stead.yml` names at the tip of origin's HEAD branch. git prints its error above the line. A release branch missing on origin is the usual cause: push it.
-- `stead.yml at the tip of <branch> on origin: ...`: `stead.yml` at the tip of origin's HEAD branch is not valid YAML, or its `release_branch` is not a string. Fix it on that branch and push it.
-- `git rev-parse <ref>: ...`: the fetched tip, `refs/stead/default` or `refs/stead/release`, names no commit. Run `git rev-parse --verify <ref>^{commit}` to see git's error.
+## Upgrading stead
 
-These refusals stop one host, and push goes on with the next. stead prints each one as `stead: <host>: not pushed: <reason>`:
+`stead check` fails when `version` in `stead.yml` doesn't match the CLI. To upgrade, change `version` and both `uses: xeome/stead@v<version>` lines in one commit. While stead is in 0.x, a minor release can rename keys, so read the [release notes](https://github.com/xeome/stead/releases) first.
 
-- `no image <address>:<host>: stead build makes it`: run `stead build`.
-- `podman image inspect <tag>: want one image, got ...`: podman returned output stead cannot read as one image. Run `podman image inspect <tag>` to see it.
-- `the image has no revision label`: it was built from a git tree with changes. Commit them and run `stead build` again. This applies to every host, test hosts too.
-- `the image has no stead.cli.modified="false" label`, or `the stead CLI that built it was built from a checkout with uncommitted changes or untracked files`: the CLI counts as modified when it was built from a checkout with changes, or is a `-dev` build that carries no git info, such as the action pinned by SHA or `go install` at a commit (`cmd/stead/main.go` `cliRevision`). Use a CLI built from a clean checkout or from a release tag, and build again.
-- `the label commit <commit> is not in this repo`: fetch that commit, or build again from the tip.
-- `the stead folder differs from the tip of <branch>`: the image was built from a commit whose stead folder is not the release tip. Push the commit to the release branch, or check out the tip, and build again.
-- `podman push: ...`: run `podman login` to the registry.
-
-A test host, one whose `host.yml` at the tip of the release branch on origin sets `test_host: true`, skips every check after the revision label.
-
-`stead install <host>` reads the release branch on origin as push does. Before it builds, it refuses a host that is not a test host when the stead folder at HEAD differs from the tip, and prints `stead: <host>: not installed: <reason>`. After the build it pushes as `stead push` does, with the same `not pushed:` reasons.
-
-## Usage
+## Commands
 
 ```text
 $ stead help
@@ -150,3 +153,9 @@ usage: stead <command> [arguments]
 
 exit codes: 0 ok, 1 failure, 2 usage
 ```
+
+When `stead push` refuses a host, it prints the reason. [stead-push](openspec/specs/stead-push/spec.md) lists each reason and its fix.
+
+## License
+
+[Apache License 2.0](LICENSE)
