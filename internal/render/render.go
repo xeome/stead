@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -303,6 +304,16 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 				name, cwho = a.Name+"-"+c.Name, who+"'s member "+c.Name
 			}
 			ref, err := pinned(c.Image, pin)
+			if _, tag, digest := repo.ParseImage(c.Image); digest != "" {
+				// The digest of the app file ships, so this only asks whether the registry still has it.
+				if _, err = pin(ref); err != nil && gone(err) {
+					fix := "run stead update " + a.Name
+					if tag == "" {
+						fix = "write a tag or another digest in the app file"
+					}
+					err = fmt.Errorf("%w; the registry does not have this digest: %s", err, fix)
+				}
+			}
 			if err != nil {
 				b.fail(a.File, "image: cannot pin %s: %v", c.Image, err)
 			}
@@ -648,22 +659,24 @@ func under(src, root string) (sub string, ok bool) {
 	return strings.CutPrefix(src, root+"/")
 }
 
+// What skopeo prints for a manifest that a registry does not have. Harbor and
+// registry.redhat.io send no "manifest unknown", and some registries only a 404
+// (isManifestUnknownError in go.podman.io/image). For a failure before it asks
+// for the manifest, such as of the login, skopeo says "fetching manifest".
+var notFound = regexp.MustCompile(`(?i)reading manifest \S+ in \S+: (manifest unknown|unknown: .*not found|StatusCode: 404|error parsing HTTP 404)`)
+
+// The errors of the mirrors come first, up to "]): ". They say nothing about the registry itself.
+func gone(err error) bool {
+	s := err.Error()
+	return notFound.MatchString(s[strings.LastIndex(s, "]): ")+1:])
+}
+
 // The tag is dropped, because bootc prunes an image named repo:tag@digest.
 func pinned(ref string, pin func(string) (string, error)) (string, error) {
-	ref, digest, _ := strings.Cut(ref, "@")
-	registry, rest := repo.Registry(ref)
-	rest, tag, tagged := strings.Cut(rest, ":")
-	if registry == "docker.io" && !strings.Contains(rest, "/") {
-		rest = "library/" + rest
-	}
-	name := registry + "/" + rest
+	name, tag, digest := repo.ParseImage(ref)
 	if digest == "" {
-		full := name
-		if tagged {
-			full += ":" + tag
-		}
 		var err error
-		if digest, err = pin(full); err != nil {
+		if digest, err = pin(name + tag); err != nil {
 			return "", err
 		}
 	}

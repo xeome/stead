@@ -55,6 +55,7 @@ func (c *checker) fail(rel string, line int, format string, a ...any) {
 type Repo struct {
 	Images     map[string]*Image
 	Hosts      map[string]*Host
+	Apps       []*App   // one per app file, also those that no image uses, but none of a built-in plugin
 	EditorKeys []string // stead.yml's editor_keys
 	// True when systemd-analyze is not on PATH.
 	UpdatesUnchecked bool
@@ -91,6 +92,7 @@ type Host struct {
 type App struct {
 	Name                    string
 	File                    string
+	Data                    []byte // what File held when it was parsed, so what Line and Column of its Containers point into
 	Dir                     string // apps/<name>/, the source of config volumes; it need not exist
 	FS                      fs.FS
 	Pod                     bool
@@ -225,14 +227,23 @@ func (c *checker) check(wantVersion string) *Repo {
 	}
 	r := &Repo{Images: map[string]*Image{}, Hosts: map[string]*Host{}, EditorKeys: editors}
 
+	add := func(apps map[string]*App) map[string]*App {
+		r.Apps = slices.AppendSeq(r.Apps, maps.Values(apps))
+		return apps
+	}
 	all, pluginOK := c.plugins()
+	for _, p := range all {
+		if p.Dir != "" {
+			add(p.apps)
+		}
+	}
 	layerApps := map[string]map[string]*App{}
 	layerOK := map[string]bool{}
 	for _, l := range slices.Sorted(maps.Keys(layers)) {
 		n := len(c.fails)
 		rel := "layers/" + l
 		c.only(rel, map[string]bool{"apps": dir, "rootfs": dir, "Containerfile": file})
-		layerApps[l] = c.apps(rel + "/apps")
+		layerApps[l] = add(c.apps(rel + "/apps"))
 		layerOK[l] = len(c.fails) == n
 	}
 	for _, i := range slices.Sorted(maps.Keys(images)) {
@@ -246,7 +257,7 @@ func (c *checker) check(wantVersion string) *Repo {
 		}
 		img := &Image{Name: i, Dir: filepath.Join(c.root, rel), Address: f.Address, Fedora: f.Fedora, Update: f.Update,
 			Fragment: c.fragment(rel + "/Containerfile"), DataRoot: cmp.Or(f.DataRoot, "/var/lib/stead"), Subnet: f.Subnet, Public: f.Public}
-		c.compose(img, rel+"/image.yml", m, &f, layers, layerApps, c.apps(rel+"/apps"), all)
+		c.compose(img, rel+"/image.yml", m, &f, layers, layerApps, add(c.apps(rel+"/apps")), all)
 		img.OK = len(c.fails) == n
 		for _, l := range img.Layers {
 			img.OK = img.OK && layerOK[l.Name]
@@ -383,14 +394,14 @@ func (c *checker) compose(img *Image, rel string, m *yaml.Node, f *imageFile, la
 var emptyMap = &yaml.Node{Kind: yaml.MappingNode, Line: 1}
 
 func (c *checker) load(rel string, v any) *yaml.Node {
-	return c.loadAs(rel, func(*yaml.Node) any { return v })
+	return c.loadAs(rel, func(*yaml.Node, []byte) any { return v })
 }
 
 func empty(doc *yaml.Node) bool {
 	return len(doc.Content) == 0 || doc.Content[0].Kind == yaml.ScalarNode && doc.Content[0].Tag == "!!null"
 }
 
-func (c *checker) loadAs(rel string, pick func(m *yaml.Node) any) *yaml.Node {
+func (c *checker) loadAs(rel string, pick func(m *yaml.Node, data []byte) any) *yaml.Node {
 	b, err := fs.ReadFile(c.fsys, rel)
 	if err != nil {
 		c.fail(rel, 0, "%v", err)
@@ -418,7 +429,7 @@ func (c *checker) loadAs(rel string, pick func(m *yaml.Node) any) *yaml.Node {
 	dec.KnownFields(true)
 	var te *yaml.TypeError
 	used := map[*yaml.Node]bool{}
-	switch err := dec.Decode(pick(m)); {
+	switch err := dec.Decode(pick(m, b)); {
 	case err == nil, errors.Is(err, io.EOF):
 	case errors.As(err, &te):
 		for _, e := range te.Errors {

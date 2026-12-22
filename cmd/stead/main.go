@@ -61,6 +61,7 @@ func init() {
 		{"init", "[--no-ci] [dir]", "Start a stead repo in dir, by default the current folder: stead.yml and, unless --no-ci, the GitHub workflows build.yml and scan.yml.", initRepo},
 		{"check", "[--fix] [dir]", "Check the stead repo in dir, by default the current folder. --fix first encrypts each secret file to the host key and the editor keys.", check},
 		{"build", "[image...]", "Build the shared image and the host images of each image, by default of every image.", buildCmd},
+		{"update", "[app...]", "Write the current digest of each app image into the app files, by default of every app.", update},
 		{"push", "[image [host...]]", "Push the host images that match the tip of the release branch, by default of every host.", push},
 		{"install", "<host>", "Build and push the image of host, then print the steps that install it on a machine.", install},
 		{"secret", "edit <host> <name>", "Edit hosts/<host>/secrets/<name>.env.sops with sops.", editSecret},

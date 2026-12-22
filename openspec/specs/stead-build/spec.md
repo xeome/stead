@@ -27,7 +27,7 @@ For each image stead SHALL run `podman build --pull=newer` of a shared image tha
 - **THEN** podman builds `localhost/stead/web:shared` from `quay.io/fedora/fedora-bootc:44`, then `registry.example.com/stead/web:web1` and `registry.example.com/stead/web:web1-test`, each `FROM` the image ID of the shared build
 
 ### Requirement: App images pinned by skopeo
-stead SHALL pin every app image to the digest that `skopeo inspect --no-tags --format {{.Digest}} docker://<image>` prints, with the registry login of the user who runs the build. When skopeo fails, the build of that image SHALL fail with the image's name and the last line that skopeo printed. When `skopeo` is not on `PATH`, `stead build` SHALL print one line that names skopeo, run no podman command and exit 1.
+stead SHALL pin every app image that the app file gives without a digest to the digest that `skopeo inspect --no-tags --format {{.Digest}} docker://<image>` prints, with the registry login of the user who runs the build. When skopeo fails, the build of that image SHALL fail with the image's name and the last line that skopeo printed. When `skopeo` is not on `PATH`, `stead build` SHALL print one line that names skopeo, run no podman command and exit 1.
 
 #### Scenario: App image pinned to its digest
 - **WHEN** app `y` of image `web` sets `image: registry.example.com/y:1`, and skopeo prints `sha256:aaaa…` for `docker://registry.example.com/y:1`
@@ -40,6 +40,21 @@ stead SHALL pin every app image to the digest that `skopeo inspect --no-tags --f
 #### Scenario: skopeo is not installed
 - **WHEN** the user runs `stead build` and `PATH` holds no `skopeo`
 - **THEN** stead prints one line to stderr that names `skopeo`, runs no podman command and exits 1
+
+### Requirement: App image given with a digest
+An app image that the app file gives with a digest SHALL be looked up by its name and that digest, without the tag, and SHALL be pinned to the digest of the app file. When the registry does not have that digest, the failure SHALL name the app file and say to run `stead update <app>`, or, for an image without a tag, to write a tag or another digest in the app file. Any other failure, such as a failed login or a registry that is down, SHALL give neither advice, whatever a mirror answers.
+
+#### Scenario: App image given with a digest
+- **WHEN** app `y` of image `web` sets `image: registry.example.com/y:1@sha256:bbbb…`, and skopeo finds `docker://registry.example.com/y@sha256:bbbb…`
+- **THEN** `y.container` holds `Image=registry.example.com/y@sha256:bbbb…`
+
+#### Scenario: Digest that the registry no longer has
+- **WHEN** `images/web/apps/y.yml` sets `image: registry.example.com/y:1@sha256:bbbb…`, and skopeo exits 1 for `docker://registry.example.com/y@sha256:bbbb…` with `manifest unknown`
+- **THEN** the build of `web` fails, and the failure names `images/web/apps/y.yml` and says to run `stead update y`
+
+#### Scenario: Digest without a tag that the registry no longer has
+- **WHEN** `images/web/apps/y.yml` sets `image: registry.example.com/y@sha256:bbbb…`, and skopeo exits 1 for `docker://registry.example.com/y@sha256:bbbb…` with `manifest unknown`
+- **THEN** the build of `web` fails, and the failure names `images/web/apps/y.yml` and says to write a tag or another digest in the app file
 
 ### Requirement: Podman version
 After the checks of `stead check` and the `skopeo` lookup, before any other podman command, `stead build` SHALL run `podman version --format {{.Client.Version}}`. When that version, less a suffix such as `-dev`, is older than 5.1.0, stead SHALL print `stead: podman <version> is too old; stead needs podman 5.1.0 or newer` to stderr, run no other podman command and exit 1. Older podman blanks every shell variable that is not an `ARG` or `ENV` in an unquoted `RUN <<EOF`, or cannot parse heredocs.

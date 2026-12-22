@@ -158,6 +158,17 @@ Today, every host of an image updates at the same `update` time. stead doesn't s
 - Secrets in an image are encrypted, but the image holds everything else in plain text: app configs, env files, and the host names, which are the image tags. With `public: true`, anyone who can reach the registry can read all of that.
 - A secret is only as safe as the host's SSH host key. Old images keep old encrypted copies, so after a host key leaks, rotate the secrets themselves, not only the key.
 
+## Updating app images
+
+`stead update` looks up the current digest of each app image and writes it behind the tag, such as `image: registry.example.com/web:1@sha256:…`, so that Git shows which version a host gets. It changes nothing else in the file and never moves to a newer tag. An image without a tag gets `:latest`.
+
+```text
+stead update web
+git diff
+```
+
+Without a name it updates every app of the repo. A pinned app gets no fixes until you run `stead update` again and push the new image. An app without a digest gets the digest that its tag has when `stead build` runs. See [stead-update](openspec/specs/stead-update/spec.md) for the details.
+
 ## Upgrading stead
 
 `stead check` fails when `version` in `stead.yml` doesn't match the CLI. To upgrade, change `version` and both `uses: xeome/stead@v<version>` lines in one commit. While stead is in 0.x, a minor release can rename keys, so read the [release notes](https://github.com/xeome/stead/releases) first.
@@ -171,6 +182,7 @@ usage: stead <command> [arguments]
   stead init [--no-ci] [dir]       Start a stead repo in dir, by default the current folder: stead.yml and, unless --no-ci, the GitHub workflows build.yml and scan.yml.
   stead check [--fix] [dir]        Check the stead repo in dir, by default the current folder. --fix first encrypts each secret file to the host key and the editor keys.
   stead build [image...]           Build the shared image and the host images of each image, by default of every image.
+  stead update [app...]            Write the current digest of each app image into the app files, by default of every app.
   stead push [image [host...]]     Push the host images that match the tip of the release branch, by default of every host.
   stead install <host>             Build and push the image of host, then print the steps that install it on a machine.
   stead vm run [--host-key <host>=<file>]... [--qemu-args <host>=<args>]... <host>... -- <command> [args...] Boot the images of test hosts in local VMs, run command against them, remove the VMs and exit with the command's exit code.

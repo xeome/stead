@@ -932,6 +932,71 @@ func TestPin(t *testing.T) {
 		}
 	})
 
+	inFile := "sha256:" + strings.Repeat("b", 64)
+
+	t.Run("App image given with a digest", func(t *testing.T) {
+		log := skopeo(t, "echo "+digest)
+		levels, fails := render.Image(load(t, write(y, "image: registry.example.com/y:1@"+inFile+"\nmemory: 64M\n")), "web", build.Pin)
+		if len(fails) > 0 {
+			t.Fatalf("render: %v", fails)
+		}
+		unit := string(levels[len(levels)-1].Tree["usr/share/containers/systemd/y.container"].Data)
+		if want := "Image=registry.example.com/y@" + inFile; !slices.Contains(strings.Split(unit, "\n"), want) {
+			t.Errorf("y.container has no line %s:\n%s", want, unit)
+		}
+		calls, _ := os.ReadFile(log)
+		if want := "inspect --no-tags --format {{.Digest}} docker://registry.example.com/y@" + inFile; !slices.Contains(strings.Split(string(calls), "\n"), want) {
+			t.Errorf("skopeo did not run with %q:\n%s", want, calls)
+		}
+	})
+
+	// The errors are those of skopeo 1.25.2, but for the 404 of an older one.
+	const runUpdate, writeTag = "run stead update y", "write a tag or another digest in the app file"
+	reading := "reading manifest " + inFile + " in registry.example.com/y: "
+	fetching := "fetching manifest " + inFile + " in registry.example.com/y: "
+	mirror := func(err string) string {
+		return "[mirror.example.com/y@" + inFile + ": reading manifest " + inFile + " in mirror.example.com/y: " + err + "]"
+	}
+	primary := "): registry.example.com/y@" + inFile + ": "
+	refused := fetching + `pinging container registry registry.example.com: Get "https://registry.example.com/v2/": dial tcp 192.0.2.1:443: connect: connection refused`
+	for _, tt := range []struct{ name, ref, says, advice string }{
+		{"Digest that the registry no longer has", "registry.example.com/y:1@", reading + "manifest unknown", runUpdate},
+		{"Digest without a tag that the registry no longer has", "registry.example.com/y@", reading + "manifest unknown", writeTag},
+		{"a registry that says not found in its own words", "registry.example.com/y:1@", reading + "unknown: artifact y@" + inFile + " not found", runUpdate},
+		{"a registry that says only Not Found", "registry.example.com/y:1@", reading + "unknown: Not Found", runUpdate},
+		{"a registry that answers 404 with no error code", "registry.example.com/y:1@", reading + `StatusCode: 404, "404 page not found\n"`, runUpdate},
+		{"a 404 that an older skopeo cannot parse", "registry.example.com/y:1@", reading + `error parsing HTTP 404 response body: EOF: ""`, runUpdate},
+		{"a mirror that is denied and a registry without the digest", "registry.example.com/y:1@", "(Mirrors also failed: " + mirror("denied: no access") + primary + reading + "manifest unknown", runUpdate},
+		{"a registry without the repository", "registry.example.com/y:1@", reading + "name unknown: repository y not found", ""},
+		{"a digest behind a failed login", "registry.example.com/y:1@", reading + "unauthorized: authentication required", ""},
+		{"a digest that the user may not read", "registry.example.com/y:1@", reading + "denied: access to the resource is denied", ""},
+		{"a registry that answers 503", "registry.example.com/y:1@", reading + "received unexpected HTTP status: 503 Service Unavailable", ""},
+		{"a token endpoint that answers 404", "registry.example.com/y:1@", fetching + "Requesting bearer token: received unexpected HTTP status: 404 Not Found", ""},
+		{"a registry whose API answers 404", "registry.example.com/y:1@", fetching + `pinging container registry registry.example.com: StatusCode: 404, "404 page not found\n"`, ""},
+		{"a registry name that does not resolve", "registry.example.com/y:1@", fetching + `pinging container registry registry.example.com: Get "https://registry.example.com/v2/": dial tcp: lookup registry.example.com: no such host`, ""},
+		{"a digest in a registry that is down", "registry.example.com/y:1@", refused, ""},
+		{"a mirror without the digest and a registry that is down", "registry.example.com/y:1@", "(Mirrors also failed: " + mirror("manifest unknown") + primary + refused, ""},
+		{"a mirror without the digest and a registry that denies access", "registry.example.com/y:1@", "(Mirrors also failed: " + mirror("manifest unknown") + primary + reading + "denied: no access", ""},
+		// skopeo puts each mirror on its own line, so the last line has no "Mirrors also failed".
+		{"two mirrors without the digest and a registry that is down", "registry.example.com/y:1@", "(Mirrors also failed: " + mirror("manifest unknown") + "\n" + mirror("manifest unknown") + primary + refused, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			says := `Error: parsing image name "docker://registry.example.com/y@` + inFile + `": ` + tt.says
+			skopeo(t, "case $* in *@"+inFile+") printf '%s\\n' '"+says+"' >&2; exit 1 ;; esac\necho "+digest)
+			r := load(t, write(y, "image: "+tt.ref+inFile+"\nmemory: 64M\n"))
+			_, fails := render.Image(r, "web", build.Pin)
+			last := says[strings.LastIndex(says, "\n")+1:]
+			if len(fails) != 1 || fails[0].Path != filepath.Join(r.Images["web"].Dir, "apps/y.yml") || !strings.Contains(fails[0].Msg, last) {
+				t.Fatalf("failures %v, want one at apps/y.yml that holds %s", fails, last)
+			}
+			for _, a := range []string{runUpdate, writeTag} {
+				if got := strings.Contains(fails[0].Msg, a); got != (a == tt.advice) {
+					t.Errorf("the advice to %s is there: %v, want %v, in %s", a, got, !got, fails[0].Msg)
+				}
+			}
+		})
+	}
+
 	t.Run("skopeo cannot reach the image", func(t *testing.T) {
 		skopeo(t, `echo "time=now level=fatal msg=reading" >&2; echo "manifest unknown" >&2; exit 1`)
 		got, err := build.Pin("registry.example.com/y:1")

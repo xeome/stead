@@ -65,6 +65,15 @@ type Container struct {
 	Secrets  []string          `yaml:"secrets"`
 	Quadlet  Quadlet           `yaml:"quadlet"`
 	HostRoot bool              `yaml:"host_root"`
+	// Where the YAML parser found the value of image, both from 1; the column counts characters.
+	Line   int `yaml:"-"`
+	Column int `yaml:"-"`
+}
+
+func (c *Container) locate(m *yaml.Node) {
+	if n := at(m, "image"); n != nil {
+		c.Line, c.Column = n.Line, n.Column
+	}
 }
 
 type shared struct {
@@ -156,6 +165,20 @@ func Registry(ref string) (registry, rest string) {
 	return "docker.io", ref
 }
 
+// ParseImage splits an app image reference. name is fully qualified, and tag
+// keeps its colon, so name+tag and name+"@"+digest are references too.
+func ParseImage(ref string) (name, tag, digest string) {
+	ref, digest, _ = strings.Cut(ref, "@")
+	registry, rest := Registry(ref)
+	if i := strings.Index(rest, ":"); i >= 0 {
+		rest, tag = rest[:i], rest[i:]
+	}
+	if registry == "docker.io" && !strings.Contains(rest, "/") {
+		rest = "library/" + rest
+	}
+	return registry + "/" + rest, tag, digest
+}
+
 func ReleaseBranch(data []byte) (string, error) {
 	var r releaseBranch
 	err := yaml.Unmarshal(data, &r)
@@ -244,7 +267,9 @@ func (c *checker) appFile(rel, name string) *App {
 	var s single
 	var p pod
 	isPod := false
-	m := c.loadAs(rel, func(m *yaml.Node) any {
+	var data []byte
+	m := c.loadAs(rel, func(m *yaml.Node, b []byte) any {
+		data = b
 		if key, _ := pair(m, "containers"); key != nil {
 			isPod = true
 			return &p
@@ -257,7 +282,7 @@ func (c *checker) appFile(rel, name string) *App {
 	}
 	config, _ := fs.Sub(c.fsys, strings.TrimSuffix(rel, ".yml"))
 	a := &App{
-		Name: name, File: filepath.Join(c.root, rel), Dir: filepath.Join(c.root, strings.TrimSuffix(rel, ".yml")), FS: config,
+		Name: name, File: filepath.Join(c.root, rel), Data: data, Dir: filepath.Join(c.root, strings.TrimSuffix(rel, ".yml")), FS: config,
 		Pod: isPod, Port: s.Port, HostPort: sh.HostPort, Publish: sh.Publish, OwnNetwork: sh.Network == "own", HostNetwork: sh.Network == "host",
 		Rollback: !has(m, "rollback") || sh.Rollback, Autostart: !has(m, "autostart") || sh.Autostart,
 		Containers: []Container{s.Container}, rel: rel,
@@ -296,6 +321,7 @@ func (c *checker) appFile(rel, name string) *App {
 		c.fail(rel, keyLine(m, "host_port"), "port: required, because host_port is set")
 	}
 	if !isPod {
+		a.Containers[0].locate(m)
 		c.require(rel, m, 1, "image", "memory")
 		if key, _ := pair(m, "name"); key != nil {
 			c.fail(rel, key.Line, "name: unknown key")
@@ -341,6 +367,7 @@ func (c *checker) appFile(rel, name string) *App {
 			c.fail(rel, keyLine(mn, "name"), "name: two members are named %s", mem.Name)
 		}
 		names[mem.Name] = true
+		mem.locate(mn)
 		c.container(rel, mn, a, mem)
 		a.Containers = append(a.Containers, mem)
 	}
