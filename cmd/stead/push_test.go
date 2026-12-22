@@ -314,6 +314,58 @@ func TestPush(t *testing.T) {
 	})
 }
 
+const installPrivate = `db: stead-update.timer off: no update time in image.yml
+db: stead-secrets.service on: runs at every boot
+db: greenboot-healthcheck.service on: runs the boot checks
+db: bootc-fetch-apply-updates.timer off: stead-update replaces it
+db: localhost/stead/db:shared sha256:0000000000000000000000000000000000000000000000000000000000000001
+db1: registry.example.com/stead/db:db1 sha256:0000000000000000000000000000000000000000000000000000000000000002
+db1 sha256:679dd2598e38ade200b3e7714cc1da4cdccd98a273607dd744917a3a872ef034
+Run these steps as root on the machine that becomes db1:
+1. Log in to the registry. podman asks for the username and the password. bootc reads the login from this file for the app images:
+    podman login --authfile /etc/ostree/auth.json registry.example.com
+2. Install registry.example.com/stead/db:db1 over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops unless this machine's SSH host key is ssh_host_key and /root/.ssh/authorized_keys holds a key without command=:
+    if ! grep -qF 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F' /etc/ssh/ssh_host_ed25519_key.pub; then
+      echo "stopped: this machine's SSH host key is not ssh_host_key in hosts/db1/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again"; false
+    elif grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then
+      podman run --rm --authfile /etc/ostree/auth.json --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/db:db1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/db:db1
+    else
+      echo "stopped: copy the keys of the user you log in as, then run this step again: install -D -m 600 ~<user>/.ssh/authorized_keys /root/.ssh/authorized_keys"; false
+    fi
+3. Copy this system's SSH host key into the new system, so that the host keeps the key that ssh_host_key holds:
+    o=$(grep -l '[:/]registry\.example\.com/stead/db:db1$' /ostree/deploy/default/deploy/*.origin) && install -m 600 /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub "${o%.origin}/etc/ssh/"
+4. Remove the registry login from the old system, then reboot:
+    rm -f /etc/ostree/auth.json && reboot
+5. After the reboot, log in as root@db1.example.com. Check that /boot is not an automount: the line this prints must not hold autofs. If it does, the host drops every update silently and needs a fix by hand:
+    grep " /boot " /proc/self/mountinfo
+If bootloader-update.service failed, because the disk has an EFI partition the host does not boot from, mask it:
+    systemctl mask bootloader-update.service
+`
+
+const installPublic = `open: stead-update.timer off: no update time in image.yml
+open: stead-secrets.service on: runs at every boot
+open: greenboot-healthcheck.service on: runs the boot checks
+open: bootc-fetch-apply-updates.timer off: stead-update replaces it
+open: localhost/stead/open:shared sha256:0000000000000000000000000000000000000000000000000000000000000001
+open1: registry.example.com/stead/open:open1 sha256:0000000000000000000000000000000000000000000000000000000000000002
+open1 sha256:5de67e39772246fb568414bb2bb110c8d750a92e5926d701353893401d5d1f09
+Run these steps as root on the machine that becomes open1:
+1. Install registry.example.com/stead/open:open1 over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops unless /root/.ssh/authorized_keys holds a key without command=:
+    if grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then
+      podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/open:open1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/open:open1
+    else
+      echo "stopped: copy the keys of the user you log in as, then run this step again: install -D -m 600 ~<user>/.ssh/authorized_keys /root/.ssh/authorized_keys"; false
+    fi
+2. Copy this system's SSH host key into the new system, so that the host keeps the key that ssh_host_key holds:
+    o=$(grep -l '[:/]registry\.example\.com/stead/open:open1$' /ostree/deploy/default/deploy/*.origin) && install -m 600 /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub "${o%.origin}/etc/ssh/"
+3. Reboot:
+    reboot
+4. After the reboot, log in as root@open1.example.com. Check that /boot is not an automount: the line this prints must not hold autofs. If it does, the host drops every update silently and needs a fix by hand:
+    grep " /boot " /proc/self/mountinfo
+If bootloader-update.service failed, because the disk has an EFI partition the host does not boot from, mask it:
+    systemctl mask bootloader-update.service
+`
+
 func TestInstall(t *testing.T) {
 	release := replace("stead.yml", "version: 0.1.0", "version: 9.9.9")
 	has := func(lines []string, s string) bool {
@@ -348,6 +400,18 @@ func TestInstall(t *testing.T) {
 		r := runStead(t, relBin, b, []string{"install", "web1"}, nil)
 		if r.code != 0 || has(r.stdout, "podman login") || has(r.stdout, "--authfile") || !has(r.stdout, "podman run --rm --privileged") {
 			t.Errorf("exit %d, stdout:\n%s\nwant exit 0, podman run and no registry login", r.code, strings.Join(r.stdout, "\n"))
+		}
+	})
+
+	t.Run("whole output", func(t *testing.T) {
+		for host, want := range map[string]string{"db1": installPrivate, "open1": installPublic} {
+			b := pushSetup(t, "", release,
+				write("images/open/image.yml", "address: registry.example.com/stead/open\nfedora: 44\npublic: true\n"),
+				write("hosts/open1/host.yml", "image: open\nhostname: open1.example.com\n"))
+			r := runStead(t, relBin, b, []string{"install", host}, nil)
+			if got := strings.Join(r.stdout, "\n"); r.code != 0 || got != want {
+				t.Errorf("exit %d, stdout:\n%s\nwant exit 0 and:\n%s", r.code, got, want)
+			}
 		}
 	})
 

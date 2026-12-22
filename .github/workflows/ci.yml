@@ -14,10 +14,10 @@ jobs:
   # check-latest: setup-go otherwise takes the runner's cached Go, which can lag the latest patch release.
   test:
     runs-on: ubuntu-24.04
-    # go test runs caddy and podman's quadlet generator. Ubuntu's podman 4.9 has no .pod units and no Memory= key.
+    # go test runs caddy, mtools and podman's quadlet generator, and stead vm run wants the firmware files. Ubuntu's podman 4.9 has no .pod units and no Memory= key.
     container: quay.io/fedora/fedora:44
     steps:
-      - run: dnf -y install git tar podman caddy age openssh-clients yq jq
+      - run: dnf -y install git tar podman caddy age openssh-clients yq jq mtools edk2-ovmf
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The checkout is owned by uid 1001 but steps run as root, and the tests hide git's global and system config (cmd/stead/build_test.go:53), so safe.directory cannot help and go build's VCS stamping fails.
       - run: chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"

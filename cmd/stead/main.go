@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/xeome/stead/internal/render"
@@ -78,6 +79,10 @@ var errUsage = errors.New("usage")
 // errReported marks a failure the command has already printed.
 var errReported = errors.New("reported")
 
+type exitCode int
+
+func (c exitCode) Error() string { return "exit code " + strconv.Itoa(int(c)) }
+
 func main() {
 	args := os.Args[1:]
 	if len(args) == 0 {
@@ -99,12 +104,15 @@ func main() {
 	fs := flag.NewFlagSet(c.name, flag.ExitOnError)
 	fs.Usage = func() { usage(fs.Output(), c) }
 	err := c.run(fs, args[1:])
+	var code exitCode
 	switch {
 	case err == nil:
 		return
 	case errors.Is(err, errUsage):
 		fs.Usage()
 		os.Exit(2)
+	case errors.As(err, &code):
+		os.Exit(int(code))
 	case !errors.Is(err, errReported):
 		fmt.Fprintln(os.Stderr, "stead:", err)
 	}

@@ -3,11 +3,14 @@
 package secrets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +34,24 @@ func Rotate(recipients, remove, add []string, file string, out io.Writer) error 
 		args = append(args, "--add-age", strings.Join(add, ","))
 	}
 	return run(recipients, out, out, append(args, file)...)
+}
+
+// As the host does at boot: a key of the user's could hide that the host's does not open it, or ask
+// for a touch.
+func Decrypt(ctx context.Context, keyFile, file string) ([]byte, error) {
+	if _, err := exec.LookPath("sops"); err != nil {
+		return nil, ErrNoSops
+	}
+	cmd := exec.CommandContext(ctx, "sops", "decrypt", "--input-type", "dotenv", "--output-type", "dotenv", file)
+	home := filepath.Dir(keyFile)
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "SOPS_") }),
+		"HOME="+home, "XDG_CONFIG_HOME="+home, "SOPS_AGE_SSH_PRIVATE_KEY_FILE="+keyFile)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("sops: %w", err)
+	}
+	return out, nil
 }
 
 // The config has no path_regex, because sops matches it against the path

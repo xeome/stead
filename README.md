@@ -93,6 +93,24 @@ stead install web1
 
 To add a secret, run `stead secret edit <host> <name>`. For a private registry, drop `public: true` and add a `registry` secret that holds `REGISTRY_USER` and `REGISTRY_TOKEN`.
 
+## Try an image in a local VM
+
+`stead vm run` boots the images of one or more test hosts as local VMs, runs your command against them, removes everything and exits with the command's exit code. It takes only hosts with `test_host: true`, because a VM runs the host's real apps with its real secrets.
+
+```text
+stead build web
+stead vm run --host-key web1-test="$HOME/web1-test.key" web1-test -- ./tests/smoke.sh
+```
+
+`--host-key` gives the private half of the host's `ssh_host_key`, which the VM needs to decrypt its secrets. A host with no `ssh_host_key` needs no flag. Use `-- bash` to look around by hand. The command starts once root's SSH answers on every VM, which can be before the apps are up, and gets two variables:
+
+| Variable | Use |
+| --- | --- |
+| `STEAD_VM_SSH_CONFIG` | An ssh config in which each host's folder name is its VM: `ssh -F "$STEAD_VM_SSH_CONFIG" web1-test systemctl is-active greenboot-healthcheck.service` |
+| `STEAD_VM_REGISTRY` | A local registry, which the VMs pull their host images from. To test an update, push a second image there and start `stead-update.service` on the VM: `podman push --tls-verify=false <image> "$STEAD_VM_REGISTRY/stead/web:web1-test"` |
+
+It needs linux/amd64 with `/dev/kvm`, qemu, OVMF firmware, mtools and openssh, 4 GB of memory per VM, and room in `/var/tmp`. The first run downloads a 600 MB Fedora cloud disk to `~/.cache/stead-vm`. After `kill -9` of stead, the VMs are gone, but remove the `stead-vm-<pid>` container and the `/var/tmp/stead-vm-<pid>-*` folder yourself. See [stead-vm](openspec/specs/stead-vm/spec.md) for the details.
+
 ## Repo layout
 
 | Path | Reference |
@@ -146,6 +164,7 @@ usage: stead <command> [arguments]
   stead build [image...]           Build the shared image and the host images of each image, by default of every image.
   stead push [image [host...]]     Push the host images that match the tip of the release branch, by default of every host.
   stead install <host>             Build and push the image of host, then print the steps that install it on a machine.
+  stead vm run [--host-key <host>=<file>]... [--qemu-args <host>=<args>]... <host>... -- <command> [args...] Boot the images of test hosts in local VMs, run command against them, remove the VMs and exit with the command's exit code.
   stead secret edit <host> <name>  Edit hosts/<host>/secrets/<name>.env.sops with sops.
   stead version                    Print the version, then the revision the CLI was built from.
   stead release-tip                Print the commit of the release branch on origin that stead push compares images against.
