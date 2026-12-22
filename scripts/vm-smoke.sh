@@ -2,7 +2,8 @@
 # Manual: it runs stead vm run with real VMs. It needs /dev/kvm, about 8 GB of
 # free memory and up to 15 minutes, plus the first download of the cloud disk.
 #
-# With these four set it also boots a host behind a registry login:
+# The host behind a registry login has a placeholder login and a public app image.
+# With these four set it has a real login and an app image that needs it:
 #   STEAD_SMOKE_REGISTRY  a registry with TLS that both this machine and a VM reach
 #   STEAD_SMOKE_APP       an app image in it that answers on port 5000, such as a copy of registry:2
 #   STEAD_SMOKE_USER, STEAD_SMOKE_TOKEN  a login that can pull it
@@ -130,16 +131,16 @@ kill -HUP "$run"
 finish 1
 ok "SIGHUP while the stock system boots leaves nothing"
 
-if [ -z "${STEAD_SMOKE_REGISTRY:-}" ] || [ -z "${STEAD_SMOKE_APP:-}" ] || [ -z "${STEAD_SMOKE_USER:-}" ] || [ -z "${STEAD_SMOKE_TOKEN:-}" ]; then
-	echo "vm-smoke: SKIPPED the host behind a registry login: STEAD_SMOKE_REGISTRY, STEAD_SMOKE_APP, STEAD_SMOKE_USER and STEAD_SMOKE_TOKEN are not all set"
-	echo "vm-smoke: passed the rest in $SECONDS s"
-	exit
+if [ -n "${STEAD_SMOKE_REGISTRY:-}" ] && [ -n "${STEAD_SMOKE_APP:-}" ] && [ -n "${STEAD_SMOKE_USER:-}" ] && [ -n "${STEAD_SMOKE_TOKEN:-}" ]; then
+	registry=$STEAD_SMOKE_REGISTRY app=$STEAD_SMOKE_APP user=$STEAD_SMOKE_USER token=$STEAD_SMOKE_TOKEN login=real
+	export REGISTRY_AUTH_FILE=$tmp/auth.json
+	podman login -u "$user" --password-stdin "$registry" <<<"$token" >/dev/null
+else
+	registry=registry.example.com app=docker.io/library/registry:2 user=placeholder token=placeholder login=placeholder
 fi
 
-private=$STEAD_SMOKE_REGISTRY/stead-vm-smoke/private
+private=$registry/stead-vm-smoke/private
 tags+=("$private:login-test" localhost/stead/vm-smoke-private:shared)
-export REGISTRY_AUTH_FILE=$tmp/auth.json
-podman login -u "$STEAD_SMOKE_USER" --password-stdin "$STEAD_SMOKE_REGISTRY" <<<"$STEAD_SMOKE_TOKEN" >/dev/null
 ssh-keygen -q -t ed25519 -N '' -C login-test -f "$tmp/host.key"
 age-keygen -o "$tmp/editor.txt" 2>/dev/null
 editor=$(age-keygen -y "$tmp/editor.txt")
@@ -147,11 +148,11 @@ key=$(cat "$tmp/host.key.pub")
 mkdir -p "$repo/images/vm-smoke-private/apps" "$repo/hosts/login-test/secrets"
 printf 'editor_keys:\n  - %s\n' "$editor" >>"$repo/stead.yml"
 printf 'address: %s\nfedora: 44\n' "$private" >"$repo/images/vm-smoke-private/image.yml"
-printf 'image: %s\nmemory: 64M\nport: 5000\nhost_port: 5000\n' "$STEAD_SMOKE_APP" >"$repo/images/vm-smoke-private/apps/web.yml"
+printf 'image: %s\nmemory: 64M\nport: 5000\nhost_port: 5000\n' "$app" >"$repo/images/vm-smoke-private/apps/web.yml"
 printf 'image: vm-smoke-private\nhostname: login-test.example.com\ntest_host: true\nssh_host_key: %s\n' "$key" >"$repo/hosts/login-test/host.yml"
 (
 	umask 077
-	printf 'REGISTRY_USER=%s\nREGISTRY_TOKEN=%s\n' "$STEAD_SMOKE_USER" "$STEAD_SMOKE_TOKEN" >"$tmp/registry.env"
+	printf 'REGISTRY_USER=%s\nREGISTRY_TOKEN=%s\n' "$user" "$token" >"$tmp/registry.env"
 )
 sops -e --age "$key,$editor" --input-type dotenv --output-type dotenv "$tmp/registry.env" >"$repo/hosts/login-test/secrets/registry.env.sops"
 build vm-smoke-private
@@ -160,8 +161,9 @@ cat >"$tmp/login.sh" <<'EOS'
 green login-test
 vm login-test curl -fsS -o /dev/null http://127.0.0.1:5000/ || fail "the app does not answer"
 vm login-test grep -qF "$2" /run/ostree/auth.json || fail "the host has no login for $2"
+vm login-test ip -4 -o address show dev enp0s2 | grep -F ' 10.0.2.15/' >/dev/null || fail "enp0s2 does not have 10.0.2.15"
 EOS
-start --host-key "login-test=$tmp/host.key" login-test -- bash "$tmp/login.sh" "$tmp" "$STEAD_SMOKE_REGISTRY"
+start --host-key "login-test=$tmp/host.key" login-test -- bash "$tmp/login.sh" "$tmp" "$registry"
 finish 0
-ok "a host behind a registry login"
+ok "a host behind a registry login ($login)"
 echo "vm-smoke: passed in $SECONDS s"

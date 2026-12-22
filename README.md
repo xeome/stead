@@ -109,6 +109,15 @@ stead vm run --host-key web1-test="$HOME/web1-test.key" web1-test -- ./tests/smo
 | `STEAD_VM_SSH_CONFIG` | An ssh config in which each host's folder name is its VM: `ssh -F "$STEAD_VM_SSH_CONFIG" web1-test systemctl is-active greenboot-healthcheck.service` |
 | `STEAD_VM_REGISTRY` | A local registry, which the VMs pull their host images from. To test an update, push a second image there and start `stead-update.service` on the VM: `podman push --tls-verify=false <image> "$STEAD_VM_REGISTRY/stead/web:web1-test"` |
 
+SSH reaches the VM through the network card `enp0s2`, which gets 10.0.2.15 by DHCP. So a host with fixed network settings must leave that card on DHCP. `--qemu-args` adds other cards. For example, these join two VMs in a network of their own, with a different `mac` for each VM:
+
+```text
+stead vm run \
+  --qemu-args web1-test="-netdev socket,id=lab,mcast=230.0.0.77:17077,localaddr=127.0.0.1 -device virtio-net-pci,netdev=lab,addr=0x10,mac=52:54:00:00:00:01" \
+  --qemu-args web2-test="-netdev socket,id=lab,mcast=230.0.0.77:17077,localaddr=127.0.0.1 -device virtio-net-pci,netdev=lab,addr=0x10,mac=52:54:00:00:00:02" \
+  web1-test web2-test -- ./tests/lab.sh
+```
+
 It needs linux/amd64 with `/dev/kvm`, qemu, OVMF firmware, mtools and openssh, 4 GB of memory per VM, and room in `/var/tmp`. The first run downloads a 600 MB Fedora cloud disk to `~/.cache/stead-vm`. After `kill -9` of stead, the VMs are gone, but remove the `stead-vm-<pid>` container and the `/var/tmp/stead-vm-<pid>-*` folder yourself. See [stead-vm](openspec/specs/stead-vm/spec.md) for the details.
 
 ## Repo layout

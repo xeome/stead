@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -49,8 +50,9 @@ rm)
 	[ ! -e "$OUT/rmfails" ]
 	;;
 login)
-	printf '%s\0' "$@" >"$OUT/login.args"
-	cat >"$OUT/login.stdin"
+	# Like a registry that does not accept the login.
+	touch "$OUT/login"
+	exit 125
 	;;
 esac
 `
@@ -66,7 +68,16 @@ kill -0 "$(cat "$OUT/qemu.$host.pid")" || exit 255
 case $cmd in
 *ostree-booted*) [ -e "$OUT/rebooted.$host" ] ;;
 *reboot) touch "$OUT/rebooted.$host"; exit 255 ;;
-"podman login "*) exec bash -c "$cmd" ;;
+*"bootc install"*) ;;
+*/etc/ostree/auth.json*)
+	umask 022
+	# The login comes after the mode is read, so a chmod after the write is too late.
+	{
+		for _ in {1..50}; do [ ! -e "$OUT/ostree/auth.json" ] || break; sleep 0.1; done
+		stat -c %a "$OUT/ostree/auth.json" >"$OUT/auth.mode"
+		cat
+	} | bash -c "${cmd//\/etc\/ostree/$OUT/ostree}"
+	;;
 esac
 `
 	// A failure of web2-test can end web1-test's QEMU before it writes the files that the tests read.
@@ -418,18 +429,35 @@ echo "$STEAD_VM_REGISTRY"; read -r line; echo "$line"; grep SigIgn /proc/self/st
 	t.Run("Registry login", func(t *testing.T) {
 		v := vmSetup(t)
 		stdout, stderr, code := v.run(bin, "--host-key", "db1-test="+v.key("db1-test"), "db1-test", "web1-test", "--", "true")
+		if _, err := os.Stat(filepath.Join(v.out, "login")); err == nil {
+			t.Error("stead ran podman login")
+		}
 		if code != 0 || stdout != "" {
 			t.Fatalf("exit %d, stdout %q\n%s", code, stdout, stderr)
 		}
-		want := "login\x00--authfile\x00/etc/ostree/auth.json\x00registry.example.com\x00--username\x00robot$ci\x00--password-stdin\x00"
-		if got := v.read("login.args"); got != want {
-			t.Errorf("podman got %q, want %q", got, want)
+		auth := base64.StdEncoding.EncodeToString([]byte("robot$ci:t0ken'$x"))
+		if got, want := strings.TrimSuffix(v.read("ostree/auth.json"), "\n"), `{"auths":{"registry.example.com":{"auth":"`+auth+`"}}}`; got != want {
+			t.Errorf("the login file holds %q, want %q", got, want)
 		}
-		if got := strings.TrimSuffix(v.read("login.stdin"), "\n"); got != "t0ken'$x" {
-			t.Errorf("podman login read %q, want the token", got)
+		i, err := os.Stat(filepath.Join(v.out, "ostree/auth.json"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(v.read("ssh.args"), "t0ken") {
-			t.Error("the token is in an argument of ssh")
+		if before := strings.TrimSpace(v.read("auth.mode")); i.Mode() != 0o600 || before != "600" {
+			t.Errorf("the login file has mode %s, and %s before the login was in it; want 0600 both times", i.Mode(), before)
+		}
+		for _, secret := range []string{"robot$ci", "t0ken", auth, base64.StdEncoding.EncodeToString([]byte("t0ken'$x"))} {
+			if strings.Contains(v.read("ssh.args"), secret) {
+				t.Errorf("%q is in an argument of ssh", secret)
+			}
+		}
+	})
+
+	t.Run("Registry login that is a placeholder", func(t *testing.T) {
+		v := vmSetup(t)
+		_, stderr, code := runIn(t, bin, v.dir, v.env, "vm", "run", "--host-key", "db1-test="+v.key("db1-test"), "db1-test", "--", "true")
+		if _, err := os.Stat(filepath.Join(v.out, "login")); err == nil || code != 0 {
+			t.Errorf("exit %d, podman login ran: %t; want exit 0 and no podman login\n%s", code, err == nil, stderr)
 		}
 	})
 

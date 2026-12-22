@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -561,9 +562,11 @@ func (v *vm) install(ctx context.Context) error {
 	for i, s := range v.steps[:last] {
 		command, stdin := s.command, ""
 		if i == 0 && v.user != "" {
-			// ssh passes the command to a shell.
-			command += " --username '" + strings.ReplaceAll(v.user, "'", `'\''`) + "' --password-stdin"
-			stdin = v.token
+			// podman login would test the login, and a test host can hold a placeholder.
+			// The secrets script writes the same file on the host at boot.
+			registry, _ := repo.Registry(v.address)
+			command = "umask 077 && mkdir -p /etc/ostree && cat >/etc/ostree/auth.json"
+			stdin = fmt.Sprintf(`{"auths":{"%s":{"auth":"%s"}}}`+"\n", registry, base64.StdEncoding.EncodeToString([]byte(v.user+":"+v.token)))
 		}
 		if err := v.step(ctx, fmt.Sprintf("step %d of stead install", i+1), command, stdin); err != nil {
 			return err

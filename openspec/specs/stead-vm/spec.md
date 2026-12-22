@@ -1,7 +1,7 @@
 # stead-vm Specification
 
 ## Purpose
-`stead vm run` boots the images of test hosts as local virtual machines, runs one command against them and removes them. It needs linux/amd64 with `/dev/kvm`, qemu, OVMF firmware, mtools, openssh and podman, and sops for a host whose image is not public. Not supported: an app image whose address starts with the host image's own address; a host image that turns off DHCP on network cards it does not know; a host whose registry login needs a registry over plain http or with a private CA, because the login runs in a stock Fedora VM, which does not know that registry.
+`stead vm run` boots the images of test hosts as local virtual machines, runs one command against them and removes them. It needs linux/amd64 with `/dev/kvm`, qemu, OVMF firmware, mtools, openssh and podman, and sops for a host whose image is not public. Not supported: an app image whose address starts with the host image's own address; a host image that turns off DHCP on network cards it does not know.
 
 ## Requirements
 ### Requirement: Run a command against test hosts
@@ -10,6 +10,13 @@
 #### Scenario: Command's exit code
 - **WHEN** `web1-test` is a test host with an image, and the user runs `stead vm run web1-test -- sh -c 'exit 7'`
 - **THEN** stead exits 7
+
+### Requirement: Registry login in the VM
+For a host whose image does not set `public: true`, stead SHALL write the login of the host's `registry` secret into the VM in place of the printed `podman login` step, and SHALL NOT test it. When the registry refuses the login, a pull of an app image from that registry fails the VM, also when the image is public.
+
+#### Scenario: Registry login that is a placeholder
+- **WHEN** `registry.env.sops` of `db1-test` holds a user and a token that `registry.example.com` does not accept, no app image of `db1-test` comes from there, and the user runs `stead vm run --host-key db1-test=db1-test.key db1-test -- true`
+- **THEN** stead does not run `podman login`, the VM boots and stead exits 0
 
 ### Requirement: Output, builds and boot checks
 Once the repo passes its checks, only the command SHALL write to stdout. stead SHALL NOT build an image and SHALL NOT wait for the host's boot check. `--qemu-args` is split at spaces and goes last on that VM's QEMU command line.
