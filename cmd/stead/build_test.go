@@ -17,6 +17,13 @@ import (
 
 const fakePodman = `#!/bin/sh
 [ "$1" != version ] || { echo "${PODMAN_VERSION:-5.1.0-dev}"; exit 0; }
+if [ "$1 $#" = "login 2" ]; then
+	[ "$2" != "${ID_TOKEN:-}" ] || { echo "Error: currently logged in, auth file contains an Identity token" >&2; exit 125; }
+	echo "Username: "
+	[ "$2" = "${NO_LOGIN:-}" ] || exit 0
+	echo "Error: EOF" >&2
+	exit 125
+fi
 echo "$*" >>"$OUT/podman.log"
 case $1 in
 image) cat "$OUT/images/$(echo "$3" | tr /: __)" 2>/dev/null || { echo "Error: $3: image not known" >&2; exit 125; }; exit 0 ;;

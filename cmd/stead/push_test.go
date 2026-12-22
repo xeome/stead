@@ -361,6 +361,26 @@ func TestInstall(t *testing.T) {
 		}
 	})
 
+	t.Run("Install with no registry login", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		r := runStead(t, relBin, b, []string{"install", "web1"}, []string{"NO_LOGIN=registry.example.com/stead/web"})
+		want := []string{"stead: web1: not installed: podman has no login that registry.example.com accepts; run podman login registry.example.com", ""}
+		if r.code != 1 || r.podman != nil || !slices.Equal(r.stdout, []string{""}) || !slices.Equal(r.stderr, want) {
+			t.Errorf("exit %d, podman ran %q, stdout %q, stderr %q; want exit 1, no rmi or build, no stdout and stderr %q", r.code, r.podman, r.stdout, r.stderr, want)
+		}
+	})
+
+	t.Run("Install with an identity token as the registry login", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		r := runStead(t, relBin, b, []string{"install", "web1"}, []string{"ID_TOKEN=registry.example.com/stead/web"})
+		if want := []string{webShared, web1}; r.code != 0 || !slices.Equal(r.tags(), want) || has(r.stderr, "Identity token") {
+			t.Errorf("exit %d, podman built %q, stderr %q; want exit 0, %q built and podman's login error hidden", r.code, r.tags(), r.stderr, want)
+		}
+		if p := r.pushes(); len(p) != 1 || p[0][4] != web1 || !has(r.stdout, "--target-imgref "+web1) {
+			t.Errorf("podman pushes %q, stdout:\n%s\nwant one push of %s and the install steps", p, strings.Join(r.stdout, "\n"), web1)
+		}
+	})
+
 	t.Run("Install a test host from a branch commit", func(t *testing.T) {
 		b := pushSetup(t, "", release)
 		git(t, b.dir, "checkout", "-q", "-b", "topic")

@@ -19,6 +19,17 @@
 - **WHEN** `hosts/web1-test/host.yml` sets `test_host: true` at the tip of the release branch, and the user runs `stead install web1-test` on a commit on branch `topic`
 - **THEN** stead builds and pushes `web1-test` and prints the steps
 
+### Requirement: Install checks the registry login first
+Before it removes tags or builds, `stead install <host>` SHALL refuse the host when podman holds no login that the registry of the image's address accepts: it builds nothing, prints no steps and exits 1. It SHALL NOT refuse a stored identity token, because podman cannot test one before the push.
+
+#### Scenario: Install with no registry login
+- **WHEN** podman has no working login for `registry.example.com/stead/web`, and the user runs `stead install web1`
+- **THEN** stead removes no tag, builds nothing, prints `stead: web1: not installed: podman has no login that registry.example.com accepts; run podman login registry.example.com` and exits 1
+
+#### Scenario: Install with an identity token as the registry login
+- **WHEN** podman's login for `registry.example.com/stead/web` is an identity token, and the user runs `stead install web1` on the tip of the release branch
+- **THEN** stead builds and pushes `web1` and prints the steps
+
 ### Requirement: Printed install steps
 After the push, stead SHALL print numbered steps to run as root on the machine: `podman login --authfile /etc/ostree/auth.json <registry>` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of the machine's SSH host key into the new system; one reboot; the checks after it. It SHALL print no private key.
 

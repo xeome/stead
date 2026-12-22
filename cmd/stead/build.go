@@ -65,6 +65,16 @@ func buildImages(names []string, only string) (*repo.Repo, error) {
 	if v := strings.TrimSpace(string(out)); podmanTooOld(v) {
 		return nil, fmt.Errorf("podman %s is too old; stead needs podman 5.1.0 or newer", v)
 	}
+	if only != "" {
+		addr := r.Images[r.Hosts[only].Image].Address
+		// Refuse before the build, which takes minutes, what the push would refuse after it. With no input, podman login only
+		// tries the stored login at the registry; --get-login would also accept a wrong password.
+		// It cannot try a stored identity token and fails with this text, but the push can use one, so the push judges it.
+		if out, err := exec.Command("podman", "login", addr).CombinedOutput(); err != nil && !strings.Contains(string(out), "auth file contains an Identity token") {
+			registry, _ := repo.Registry(addr)
+			return nil, fmt.Errorf("%s: not installed: podman has no login that %s accepts; run podman login %s", only, registry, registry)
+		}
+	}
 	l := build.Labels{Revision: revision}
 	l.CLIRevision, l.CLIModified = cliBuild()
 	err = nil
