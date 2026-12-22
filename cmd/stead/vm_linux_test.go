@@ -122,7 +122,7 @@ func buildVM(t *testing.T, minute, registryWait string) (bin, kvm string) {
 	dir := t.TempDir()
 	bin, kvm = filepath.Join(dir, "stead"), filepath.Join(dir, "kvm")
 	write(kvm, "")(t, "/")
-	if out, err := exec.Command("go", "build", "-ldflags", "-X main.kvm="+kvm+" -X main.minute="+minute+" -X main.registryWait="+registryWait+" -X main.removeWait=3s", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", "-X main.version="+strings.TrimSuffix(version, "-dev")+"-dev -X main.kvm="+kvm+" -X main.minute="+minute+" -X main.registryWait="+registryWait+" -X main.removeWait=3s", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	return bin, kvm
