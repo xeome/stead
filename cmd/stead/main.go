@@ -307,17 +307,22 @@ func load(src, dir string) (*repo.Repo, bool) {
 		want = ""
 	}
 	r, fails := repo.Load(src, want)
+	show(os.Stderr, r.Warnings, src, dir)
 	fails = append(fails, render.Check(r)...)
 	return r, report(fails, src, dir)
 }
 
 func report(fails []repo.Failure, src, dir string) bool {
-	repo.Sort(fails)
-	for _, f := range fails {
+	show(os.Stdout, fails, src, dir)
+	return len(fails) == 0
+}
+
+func show(w io.Writer, lines []repo.Failure, src, dir string) {
+	repo.Sort(lines)
+	for _, f := range lines {
 		if rel, ok := strings.CutPrefix(f.Path, src); ok && src != dir {
 			f.Path = filepath.Join(dir, rel)
 		}
-		fmt.Println(f)
+		fmt.Fprintln(w, f)
 	}
-	return len(fails) == 0
 }

@@ -109,6 +109,13 @@ A stead command SHALL print an error that stops it once, to stderr, as `stead: <
 - **WHEN** sops is not on PATH and the user runs `stead check --fix` on a repo whose secret file lacks editor key B
 - **THEN** stead prints one line on stderr, `stead: ` and a message that names sops, prints nothing to stdout and exits 1
 
+### Requirement: Warning for every capability
+Each command that checks the repo, such as `stead check` or `stead build`, SHALL print to stderr one line for each app or pod member whose `cap_add` holds `ALL`, as `<file>:<line>: warning: <message>`, because its container gets every capability. The warning SHALL NOT change stdout or the exit code. A raw `AddCapability=ALL` line SHALL print no warning.
+
+#### Scenario: App and pod member with every capability
+- **WHEN** the user runs `stead check` on a valid repo where line 5 of `images/web/apps/a.yml` is the `cap_add` entry `ALL`, and line 20 of `images/db/apps/forum.yml` sets `cap_add: [ALL]` on the member `db`
+- **THEN** stead prints `images/db/apps/forum.yml:20: warning: cap_add: ALL gives the container of app forum's member db every capability` and `images/web/apps/a.yml:5: warning: cap_add: ALL gives the container of app a every capability` to stderr, prints nothing to stdout and exits 0
+
 ### Requirement: Secret recipients
 Each sops file in `hosts/<host>/secrets/` SHALL be encrypted to exactly the host's `ssh_host_key` and the `editor_keys` of `stead.yml`, read from the file's plaintext sops metadata alone, an SSH key compared without its comment. A missing recipient SHALL fail as `<file>: missing recipient <key>`, an extra one at its line as `<file>:<line>: extra recipient <key>`. The check SHALL run only when the host's `host.yml` and `stead.yml` pass.
 

@@ -44,6 +44,7 @@ type checker struct {
 	appKeys map[string]bool
 	probes  map[string]bool
 
+	warnings         []Failure
 	updatesUnchecked bool
 }
 
@@ -57,6 +58,7 @@ type Repo struct {
 	Hosts      map[string]*Host
 	Apps       []*App   // one per app file, also those that no image uses, but none of a built-in plugin
 	EditorKeys []string // stead.yml's editor_keys
+	Warnings   []Failure
 	// True when systemd-analyze is not on PATH.
 	UpdatesUnchecked bool
 }
@@ -124,6 +126,7 @@ func LoadWith(root, wantVersion string, builtIn fs.FS) (*Repo, []Failure) {
 	c := &checker{root: root, fsys: os.DirFS(cmp.Or(root, ".")), builtIn: builtIn}
 	r := c.check(wantVersion)
 	r.UpdatesUnchecked = c.updatesUnchecked
+	r.Warnings = c.warnings
 	return r, c.fails
 }
 

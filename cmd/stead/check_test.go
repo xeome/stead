@@ -125,6 +125,14 @@ func TestCheck(t *testing.T) {
 		yubikey      = "age1yubikey1qwt50d05nh5vutpdzmlg5wn80xq5negm4uj9ghv0snvdd3yysf5yw3rhl3t"
 		otherAge     = "age1lggyhqrw2nlhcxprm67z43rta597azn8gknawjehu9d9dl0jq3yqqvfafg"
 	)
+	const badCommand = "command: want one line that is not empty and does not end in a backslash"
+	const emptyWord = `command: want no empty word such as "", because quadlet cuts the command off there`
+	const badEscape = `command: want a backslash only before a, b, f, n, r, t, v, s, \, " or '`
+	const badEdge = "command: want no NUL or U+0080, and no white space other than a space or tab, such as a no-break space, at the start or end"
+	// lines start at line 3 of the app file.
+	app := func(name, lines string) mutation {
+		return write("images/web/apps/"+name+".yml", "image: registry.example.com/x:1\nmemory: 64M\n"+lines)
+	}
 	long := strings.Repeat("K", 243) // stead-site_ and 243 make 254 characters
 	tests := []struct {
 		name string
@@ -506,7 +514,139 @@ func TestCheck(t *testing.T) {
 			[]string{"images/web/apps/site.yml:17: secrets: site/" + long + ":/k: the podman secret name stead-site_" + long + " is over 253 characters"}},
 		{"Raw quadlet section that does not exist", []mutation{replace(site, "  Service:", "  Install:")},
 			[]string{"images/web/apps/site.yml:22: Install: unknown key"}},
-		{"Pod with every key", []mutation{write(forum, "host_port: 8080\nport: 3000\npublish: [\"0.0.0.0:2222:22\"]\nnetwork: own\nrollback: true\nautostart: true\ncontainers:\n  - image: registry.example.com/forum:2\n    name: app\n    health: http://127.0.0.1:8080/health\n    memory: 256M\n    cpus: 0.5\n    volumes: [data/files:/files, config/forum.ini:/etc/forum.ini]\n    env: {FORUM_DB: postgres}\n    secrets: [forum]\n    quadlet:\n      Container: [\"AddCapability=CHOWN\"]\n  - image: registry.example.com/postgres:16\n    name: db\n    memory: 512M\n    volumes: [data/postgres:/var/lib/postgresql/data]\n    secrets: [forum]\n")}, nil},
+		{"Pod with every key", []mutation{write(forum, "host_port: 8080\nport: 3000\npublish: [\"0.0.0.0:2222:22\"]\nnetwork: own\nrollback: true\nautostart: true\ncontainers:\n  - image: registry.example.com/forum:2\n    name: app\n    health: http://127.0.0.1:8080/health\n    memory: 256M\n    cpus: 0.5\n    command: server --port 3000\n    user: 1000:1000\n    cap_add: [CHOWN]\n    tmpfs: [/run]\n    volumes: [data/files:/files, config/forum.ini:/etc/forum.ini]\n    env: {FORUM_DB: postgres}\n    secrets: [forum]\n    quadlet:\n      Container: [\"AddCapability=CHOWN\"]\n  - image: registry.example.com/postgres:16\n    name: db\n    memory: 512M\n    volumes: [data/postgres:/var/lib/postgresql/data]\n    secrets: [forum]\n")}, nil},
+		{"Bad command values", []mutation{
+			app("a", "command:\n"), app("b", "command: ' '\n"), app("c", "command: |\n  run\n"), app("d", "command: 'run \\ '\n"),
+			app("e", "command: [run]\n"),
+		}, []string{
+			"images/web/apps/a.yml:3: " + badCommand,
+			"images/web/apps/b.yml:3: " + badCommand,
+			"images/web/apps/c.yml:3: " + badCommand,
+			"images/web/apps/d.yml:3: " + badCommand,
+			"images/web/apps/e.yml:3: command: want a string, got a list",
+		}},
+		{"Command with a line break", []mutation{app("a", "command: \"run\\nnow\"\n")}, []string{"images/web/apps/a.yml:3: " + badCommand}},
+		{"Command with an empty word", []mutation{app("a", "command: redis-server --save \"\" --appendonly no\n")},
+			[]string{"images/web/apps/a.yml:3: " + emptyWord}},
+		{"Other commands with an empty word", []mutation{
+			app("a", "command: run ''\n"), app("b", "command: '\"\" run'\n"), app("c", "command: run a\t''\"\" b\n"), app("d", "command: run \"it's\" '' b\n"),
+		}, []string{
+			"images/web/apps/a.yml:3: " + emptyWord,
+			"images/web/apps/b.yml:3: " + emptyWord,
+			"images/web/apps/c.yml:3: " + emptyWord,
+			"images/web/apps/d.yml:3: " + emptyWord,
+		}},
+		{"Command with an escape that quadlet does not know", []mutation{app("a", "command: echo \\$HOME\n")},
+			[]string{"images/web/apps/a.yml:3: " + badEscape}},
+		{"Other commands with a bad escape", []mutation{
+			app("a", "command: echo \\x24HOME\n"), app("b", "command: echo \\044HOME\n"), app("c", "command: echo \\u0024HOME\n"),
+			app("d", "command: echo '\\q'\n"), app("e", "command: echo a\\ b\n"),
+		}, []string{
+			"images/web/apps/a.yml:3: " + badEscape,
+			"images/web/apps/b.yml:3: " + badEscape,
+			"images/web/apps/c.yml:3: " + badEscape,
+			"images/web/apps/d.yml:3: " + badEscape,
+			"images/web/apps/e.yml:3: " + badEscape,
+		}},
+		{"Command that ends in a no-break space", []mutation{app("a", "command: \"run a \\_\"\n")},
+			[]string{"images/web/apps/a.yml:3: " + badEdge}},
+		{"Other commands with characters that quadlet loses", []mutation{
+			app("a", "command: \"run a\\v\"\n"), app("b", "command: \"\\vrun a\"\n"), app("c", "command: \" \\frun a\"\n"), app("d", "command: \"run \\\"\\\"\\_ \"\n"),
+			app("e", "command: \"sh -c a\\0b c\"\n"), app("f", "command: \"run a\\x80b\"\n"),
+			app("g", "command: \"run a\\_\\n\"\n"), app("h", "command: \"run '' a\\_\"\n"), app("i", "command: \"run \\\\\\_\"\n"),
+		}, []string{
+			"images/web/apps/a.yml:3: " + badEdge,
+			"images/web/apps/b.yml:3: " + badEdge,
+			"images/web/apps/c.yml:3: " + badEdge,
+			"images/web/apps/d.yml:3: " + badEdge,
+			"images/web/apps/e.yml:3: " + badEdge,
+			"images/web/apps/f.yml:3: " + badEdge,
+			"images/web/apps/g.yml:3: " + badCommand,
+			"images/web/apps/h.yml:3: " + emptyWord,
+			"images/web/apps/i.yml:3: " + badEscape,
+		}},
+		{"Commands with quotes and escapes that pass", []mutation{
+			app("a", "command: sh -c \"echo '' x\"\n"), app("b", "command: run a\"\"b --x=\"\" \"\"c\n"), app("c", "command: run \" \" \\\"\\\" b\n"),
+			app("d", `command: run \a\b\f\n\r\t\v\s\\\"\' b`+"\n"), app("e", "command: run \"a b\n"), app("f", "command: run \"\n"),
+			app("g", `command: run "\n" b`+"\n"), app("h", "command: \" \\trun a\\_b \\_ a\\vb\\t \"\n"),
+		}, nil},
+		{"Raw Exec= line with an empty word and a bad escape", []mutation{app("a", "quadlet:\n  Container: ['Exec=run \"\" \\$HOME']\n")}, nil},
+		{"User that is not a name or number", []mutation{app("a", "user: 1000 1000\n")},
+			[]string{`images/web/apps/a.yml:3: user: want a name or number, with an optional :group, not "1000 1000"`}},
+		{"Other bad user values", []mutation{
+			app("a", "user:\n"), app("b", "user: '1000:'\n"), app("c", "user: 1:2:3\n"), app("d", "user: -x\n"), app("e", "user: '%u'\n"),
+		}, []string{
+			`images/web/apps/a.yml:3: user: want a name or number, with an optional :group, not ""`,
+			`images/web/apps/b.yml:3: user: want a name or number, with an optional :group, not "1000:"`,
+			`images/web/apps/c.yml:3: user: want a name or number, with an optional :group, not "1:2:3"`,
+			`images/web/apps/d.yml:3: user: want a name or number, with an optional :group, not "-x"`,
+			`images/web/apps/e.yml:3: user: want a name or number, with an optional :group, not "%u"`,
+		}},
+		{"Users that pass", []mutation{
+			app("a", "user: 0\n"), app("b", "user: 1000:1000\n"), app("c", "user: postgres\n"), app("d", "user: www-data:_app.x\n"),
+		}, nil},
+		{"Capability that does not exist", []mutation{app("a", "cap_add:\n  - CHOWN\n  - NET_ADMINS\n")},
+			[]string{`images/web/apps/a.yml:5: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "NET_ADMINS"`}},
+		{"Other capabilities", []mutation{app("a", "cap_add:\n  - ALL\n  - CAP_SYS_ADMIN\n  - CHECKPOINT_RESTORE\n  - chown\n  - CAP_ALL\n  - CHOWN KILL\n  - ''\n")}, []string{
+			`images/web/apps/a.yml:7: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "chown"`,
+			`images/web/apps/a.yml:8: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "CAP_ALL"`,
+			`images/web/apps/a.yml:9: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "CHOWN KILL"`,
+			`images/web/apps/a.yml:10: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: ""`,
+		}},
+		{"Empty cap_add entry", []mutation{app("a", "cap_add:\n  -\n  - CHOWN\n  - ~\n  - NET_ADMINS\n")}, []string{
+			"images/web/apps/a.yml:4: cap_add: the entry is empty",
+			"images/web/apps/a.yml:6: cap_add: the entry is empty",
+			`images/web/apps/a.yml:7: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "NET_ADMINS"`,
+		}},
+		{"Empty tmpfs entry", []mutation{replace(forum, "    name: db\n", "    name: db\n    tmpfs:\n      -\n      - /run\n      - run\n")}, []string{
+			"images/db/apps/forum.yml:21: tmpfs: the entry is empty",
+			`images/db/apps/forum.yml:23: tmpfs: want /path[:options] with no white space or backslash, not "run"`,
+		}},
+		{"Lists with an alias", []mutation{app("a", "tmpfs: &t\n  -\n  - &r run\n  - *r\ncap_add: *t\n"), app("b", "tmpfs:\n  - &n\n  - *n\n")}, []string{
+			"images/web/apps/a.yml:4: cap_add: the entry is empty",
+			"images/web/apps/a.yml:4: tmpfs: the entry is empty",
+			`images/web/apps/a.yml:5: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "run"`,
+			`images/web/apps/a.yml:5: tmpfs: want /path[:options] with no white space or backslash, not "run"`,
+			`images/web/apps/a.yml:6: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "run"`,
+			`images/web/apps/a.yml:6: tmpfs: want /path[:options] with no white space or backslash, not "run"`,
+			"images/web/apps/b.yml:4: tmpfs: the entry is empty",
+			"images/web/apps/b.yml:5: tmpfs: the entry is empty",
+		}},
+		{"Bad cap_add entry after a list", []mutation{app("a", "cap_add:\n  - [CHOWN]\n  - NET_ADMINS\n")}, []string{
+			"images/web/apps/a.yml:4: cap_add: want a string, got a list",
+			`images/web/apps/a.yml:5: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "NET_ADMINS"`,
+		}},
+		{"Tmpfs with white space", []mutation{app("a", "tmpfs:\n  - /run\n  - /run/my app\n")},
+			[]string{`images/web/apps/a.yml:5: tmpfs: want /path[:options] with no white space or backslash, not "/run/my app"`}},
+		{"Other tmpfs entries", []mutation{app("a", "tmpfs:\n  - /run/app:size=50%,mode=1777\n  - run\n  - '/run:'\n  - /a:/b:rw\n  - '/run\\'\n  - \"/run\\n\"\n")}, []string{
+			`images/web/apps/a.yml:5: tmpfs: want /path[:options] with no white space or backslash, not "run"`,
+			`images/web/apps/a.yml:6: tmpfs: want /path[:options] with no white space or backslash, not "/run:"`,
+			`images/web/apps/a.yml:7: tmpfs: want /path[:options] with no white space or backslash, not "/a:/b:rw"`,
+			`images/web/apps/a.yml:8: tmpfs: want /path[:options] with no white space or backslash, not "/run\\"`,
+			`images/web/apps/a.yml:9: tmpfs: want /path[:options] with no white space or backslash, not "/run\n"`,
+		}},
+		{"Bad user on a pod member", []mutation{replace(forum, "    name: db\n", "    name: db\n    user: a b\n")},
+			[]string{`images/db/apps/forum.yml:20: user: want a name or number, with an optional :group, not "a b"`}},
+		{"user at pod level", []mutation{replace(forum, "host_port: 8080\n", "host_port: 8080\nuser: postgres\n")},
+			[]string{"images/db/apps/forum.yml:2: user: set on each member, not on the pod"}},
+		{"Raw Exec= line beside command", []mutation{app("a", "command: run\nquadlet:\n  Container:\n    - Exec=other\n")},
+			[]string{"images/web/apps/a.yml:6: quadlet: Exec= is set by the key command"}},
+		{"Raw User= and Group= lines beside user", []mutation{app("a", "user: 0\nquadlet:\n  Container:\n    - User = 5\n    - Group=5\n    - Exec=run\n  Service: [User=root, Group=root]\n")}, []string{
+			"images/web/apps/a.yml:6: quadlet: User= is set by the key user",
+			"images/web/apps/a.yml:7: quadlet: Group= is set by the key user",
+		}},
+		{"Raw AddCapability= and Tmpfs= lines beside cap_add and tmpfs", []mutation{
+			app("a", "cap_add: [CHOWN]\ntmpfs: [/run]\nquadlet:\n  Container: [AddCapability=KILL, Tmpfs=/tmp, User=5, Group=5]\n"),
+		}, nil},
+		{"Empty raw AddCapability= and Tmpfs= lines beside cap_add and tmpfs", []mutation{
+			app("a", "cap_add: [CHOWN]\ntmpfs: [/run]\nquadlet:\n  Container:\n    - AddCapability=\n    - Tmpfs =\n"),
+		}, []string{
+			"images/web/apps/a.yml:7: quadlet: an empty AddCapability= clears what cap_add sets",
+			"images/web/apps/a.yml:8: quadlet: an empty Tmpfs= clears what tmpfs sets",
+		}},
+		{"Raw lines without command, user, cap_add and tmpfs", []mutation{
+			app("a", "quadlet:\n  Container: [Exec=run $HOME, User=0, Group=0, AddCapability=, AddCapability=x, Tmpfs=, Tmpfs=x]\n"),
+		}, nil},
 		{"Unknown key at pod level", []mutation{replace(forum, "host_port: 8080\n", "host_port: 8080\ncolour: blue\n")},
 			[]string{"images/db/apps/forum.yml:2: colour: unknown key"}},
 		{"Unknown key on a member", []mutation{replace(forum, "  - image: registry.example.com/forum:2\n", "  - image: registry.example.com/forum:2\n    colour: blue\n")},
@@ -795,6 +935,49 @@ func TestCheckVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckWarnsOfEveryCapability(t *testing.T) {
+	muts := []mutation{
+		replace("stead.yml", "version: 0.1.0", "version: 9.9.9"),
+		write("images/web/apps/a.yml", "image: registry.example.com/x:1\nmemory: 64M\ncap_add:\n  - CHOWN\n  - ALL\n  - ALL\n"),
+		write("images/web/apps/b.yml", "image: registry.example.com/x:1\nmemory: 64M\ncap_add: [SYS_ADMIN]\nquadlet:\n  Container: [AddCapability=ALL]\n"),
+		replace("images/db/apps/forum.yml", "    name: db\n", "    name: db\n    cap_add: [ALL]\n"),
+	}
+	const (
+		member = "images/db/apps/forum.yml:20: warning: cap_add: ALL gives the container of app forum's member db every capability"
+		want   = member + "\nimages/web/apps/a.yml:5: warning: cap_add: ALL gives the container of app a every capability\n"
+	)
+	path := []string{"PATH=" + analyzeStub(t) + string(os.PathListSeparator) + os.Getenv("PATH")}
+	t.Run("App and pod member with every capability", func(t *testing.T) {
+		got, stderr, code := runEnv(t, relBin, path, muts...)
+		if code != 0 || got != nil || stderr != want {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, no stdout, stderr %q", code, got, stderr, want)
+		}
+	})
+	t.Run("cap_add that is an alias of a list", func(t *testing.T) {
+		got, stderr, code := runEnv(t, relBin, path, muts[0],
+			replace("images/db/apps/forum.yml", "    name: app\n", "    name: app\n    cap_add: &c\n      - CHOWN\n      - ALL\n"),
+			replace("images/db/apps/forum.yml", "    name: db\n", "    name: db\n    cap_add: *c\n"))
+		const line = "images/db/apps/forum.yml:12: warning: cap_add: ALL gives the container of app forum's member "
+		if want := line + "app every capability\n" + line + "db every capability\n"; code != 0 || got != nil || stderr != want {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, no stdout, stderr %q", code, got, stderr, want)
+		}
+	})
+	t.Run("beside a failure", func(t *testing.T) {
+		got, stderr, code := runEnv(t, relBin, path, append(muts, write("images/web/apps/c.yml", "image: registry.example.com/x:1\n"))...)
+		if fail := []string{"images/web/apps/c.yml:1: memory: required"}; code != 1 || !slices.Equal(got, fail) || stderr != want {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, stdout %q, stderr %q", code, got, stderr, fail, want)
+		}
+	})
+	t.Run("build of a clean git tree names the file in the repo", func(t *testing.T) {
+		b := built{dir: copyValid(t, muts[1:]...), out: t.TempDir()}
+		committed(t, b.dir)
+		b = runStead(t, devBin, b, []string{"build", "db"}, nil)
+		if b.code != 0 || !slices.Contains(b.stderr, member) {
+			t.Errorf("exit %d, stderr %q; want exit 0 and the line %q", b.code, b.stderr, member)
+		}
+	})
 }
 
 func analyzeStub(t *testing.T) string {

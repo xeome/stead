@@ -331,7 +331,12 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 			default:
 				k = append(k, "UserNS=auto")
 			}
-			k = append(k, "NoNewPrivileges=true", "DropCapability=ALL", "HealthCmd=none", "Memory="+c.Memory)
+			k = append(k, "NoNewPrivileges=true")
+			// Podman refuses to add ALL and drop ALL together.
+			if !slices.Contains(c.CapAdd, "ALL") {
+				k = append(k, "DropCapability=ALL")
+			}
+			k = append(k, "HealthCmd=none", "Memory="+c.Memory)
 			if c.Cpus != 0 {
 				k = append(k, "PodmanArgs=--cpus="+strconv.FormatFloat(c.Cpus, 'f', -1, 64))
 			}
@@ -364,6 +369,18 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 			}
 			if !a.Pod {
 				k = append(k, outside...)
+			}
+			if c.Command != "" {
+				k = append(k, "Exec="+literal(c.Command))
+			}
+			if c.User != "" {
+				k = append(k, "User="+c.User)
+			}
+			for _, v := range c.CapAdd {
+				k = append(k, "AddCapability="+v)
+			}
+			for _, v := range c.Tmpfs {
+				k = append(k, "Tmpfs="+literal(v))
 			}
 			b.unit(name+".container", cwho, unitText(
 				section{"Unit", append(unit, c.Quadlet.Unit...)},
@@ -635,6 +652,9 @@ func unitText(sections ...section) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+// Quadlet copies these values into ExecStart=, where systemd expands $ and %.
+func literal(s string) string { return strings.NewReplacer("$", "$$", "%", "%%").Replace(s) }
 
 func volume(dataRoot, app, v string) (mount, dataDir string) {
 	src, rest, _ := strings.Cut(v, ":")

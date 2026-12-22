@@ -60,6 +60,10 @@ type Container struct {
 	Health   string            `yaml:"health"`
 	Memory   string            `yaml:"memory"`
 	Cpus     float64           `yaml:"cpus"`
+	Command  string            `yaml:"command"`
+	User     string            `yaml:"user"`
+	CapAdd   []string          `yaml:"cap_add"`
+	Tmpfs    []string          `yaml:"tmpfs"`
 	Volumes  []string          `yaml:"volumes"`
 	Env      map[string]string `yaml:"env"`
 	Secrets  []string          `yaml:"secrets"`
@@ -113,6 +117,13 @@ var (
 	secretKeyRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	secretPathRe = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 	volumeRe     = regexp.MustCompile(`^(?:data(?:/[^:]+)?:/[^:]*(?::ro)?|config(?:/[^:]+)?:/[^:]*|/[^:]*:/[^:]*(?::ro)?)$`)
+	userRe       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`)
+	tmpfsRe      = regexp.MustCompile(`^/[^\s\v\pZ\pC:\\]*(:[^\s\v\pZ\pC:\\]+)?$`)
+	// The names in capabilities(7).
+	capRe = regexp.MustCompile(`^(ALL|(CAP_)?(AUDIT_CONTROL|AUDIT_READ|AUDIT_WRITE|BLOCK_SUSPEND|BPF|CHECKPOINT_RESTORE|CHOWN|` +
+		`DAC_OVERRIDE|DAC_READ_SEARCH|FOWNER|FSETID|IPC_LOCK|IPC_OWNER|KILL|LEASE|LINUX_IMMUTABLE|MAC_ADMIN|MAC_OVERRIDE|MKNOD|` +
+		`NET_ADMIN|NET_BIND_SERVICE|NET_BROADCAST|NET_RAW|PERFMON|SETFCAP|SETGID|SETPCAP|SETUID|SYS_ADMIN|SYS_BOOT|SYS_CHROOT|` +
+		`SYS_MODULE|SYS_NICE|SYS_PACCT|SYS_PTRACE|SYS_RAWIO|SYS_RESOURCE|SYS_TIME|SYS_TTY_CONFIG|SYSLOG|WAKE_ALARM))$`)
 )
 
 func ValidName(s string) bool { return nameRe.MatchString(s) }
@@ -374,7 +385,111 @@ func (c *checker) appFile(rel, name string) *App {
 	return a
 }
 
+// systemd joins a line that ends in a backslash to the next one.
+func breaksLine(l string) bool {
+	return strings.ContainsAny(l, "\r\n") || strings.HasSuffix(strings.TrimRight(l, " \t"), `\`)
+}
+
+// written is also true for an empty value, but not for a list or a map, which
+// the decode already reported.
+func written(m *yaml.Node, k, value string) bool {
+	_, n := pair(m, k)
+	return value != "" || n != nil && n.Kind != yaml.SequenceNode && n.Kind != yaml.MappingNode
+}
+
+// badWord follows the quotes as quadlet does: it cuts the command off at an
+// empty word, and drops all of it for an escape it does not know. It also turns
+// \x24, \044 and \u0024 into a $ that systemd expands. An open quote passes.
+func badWord(command string) string {
+	var quote byte
+	quoted, filled := false, false
+	command += " " // ends the last word
+	for i := 0; i < len(command); i++ {
+		switch ch := command[i]; {
+		case ch == '\\':
+			i++
+			if !strings.Contains(`abfnrtvs\"'`, command[i:i+1]) {
+				return `want a backslash only before a, b, f, n, r, t, v, s, \, " or '`
+			}
+			filled = true
+		case ch == quote:
+			quote = 0
+		case quote != 0:
+			filled = true
+		case ch == '"' || ch == '\'':
+			quote, quoted = ch, true
+		case ch != ' ' && ch != '\t':
+			filled = true
+		case quoted && !filled:
+			return `want no empty word such as "", because quadlet cuts the command off there`
+		default:
+			quoted, filled = false, false
+		}
+	}
+	// Quadlet trims all Unicode white space at the end and \v and \f at the start,
+	// cuts the value off at a NUL and turns U+0080 into the single byte 0x80.
+	if strings.TrimSpace(command) != strings.Trim(command, " \t") || strings.ContainsAny(command, "\x00\u0080") {
+		return "want no NUL or U+0080, and no white space other than a space or tab, such as a no-break space, at the start or end"
+	}
+	return ""
+}
+
+// writtenEntries returns the entries that the decoder kept of the list k, each at
+// its index in the decoded list. The decoder skips a null entry without an error.
+func (c *checker) writtenEntries(rel string, m *yaml.Node, k string) *yaml.Node {
+	kept := &yaml.Node{Kind: yaml.SequenceNode}
+	list := at(m, k)
+	if list != nil && list.Kind == yaml.AliasNode {
+		list = list.Alias
+	}
+	if list == nil || list.Kind != yaml.SequenceNode {
+		return kept
+	}
+	for _, e := range list.Content {
+		v := e
+		if v.Kind == yaml.AliasNode {
+			v = v.Alias
+		}
+		if v.Tag == "!!null" {
+			c.fail(rel, e.Line, "%s: the entry is empty", k)
+		} else if v.Kind == yaml.ScalarNode {
+			kept.Content = append(kept.Content, e)
+		}
+	}
+	return kept
+}
+
 func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
+	if written(m, "command", a.Command) {
+		if strings.TrimSpace(a.Command) == "" || breaksLine(a.Command) {
+			c.fail(rel, keyLine(m, "command"), "command: want one line that is not empty and does not end in a backslash")
+		} else if msg := badWord(a.Command); msg != "" {
+			c.fail(rel, keyLine(m, "command"), "command: %s", msg)
+		}
+	}
+	if written(m, "user", a.User) && !userRe.MatchString(a.User) {
+		c.fail(rel, keyLine(m, "user"), "user: want a name or number, with an optional :group, not %q", a.User)
+	}
+	caps := c.writtenEntries(rel, m, "cap_add")
+	for i, v := range a.CapAdd {
+		if !capRe.MatchString(v) {
+			c.fail(rel, lineOf(at(caps, i), 1), "cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: %q", v)
+		}
+	}
+	if i := slices.Index(a.CapAdd, "ALL"); i >= 0 {
+		who := "app " + app.Name
+		if app.Pod {
+			who += "'s member " + a.Name
+		}
+		c.warnings = append(c.warnings, Failure{filepath.Join(c.root, rel), lineOf(at(caps, i), 1),
+			"warning: cap_add: ALL gives the container of " + who + " every capability"})
+	}
+	tmpfs := c.writtenEntries(rel, m, "tmpfs")
+	for i, v := range a.Tmpfs {
+		if !tmpfsRe.MatchString(v) {
+			c.fail(rel, lineOf(at(tmpfs, i), 1), "tmpfs: want /path[:options] with no white space or backslash, not %q", v)
+		}
+	}
 	for i, v := range a.Volumes {
 		line := lineOf(at(m, "volumes", i), 1)
 		switch src, _, _ := strings.Cut(v, ":"); {
@@ -432,6 +547,21 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 			c.fail(rel, keyLine(m, "health"), "health: the app does not publish %s", u.Host)
 		}
 	}
+	// The app key that sets each quadlet key: a raw line that replaces the value,
+	// and a raw line that clears the list when it is empty.
+	replaces, clears := map[string]string{}, map[string]string{}
+	if a.Command != "" {
+		replaces["Exec"] = "command"
+	}
+	if a.User != "" {
+		replaces["User"], replaces["Group"] = "user", "user"
+	}
+	if len(a.CapAdd) > 0 {
+		clears["AddCapability"] = "cap_add"
+	}
+	if len(a.Tmpfs) > 0 {
+		clears["Tmpfs"] = "tmpfs"
+	}
 	sections := []struct {
 		name  string
 		lines []string
@@ -439,8 +569,7 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 	for _, s := range sections {
 		for i, l := range s.lines {
 			line := lineOf(at(m, "quadlet", s.name, i), 1)
-			// systemd joins a line that ends in a backslash to the next one.
-			if strings.ContainsAny(l, "\r\n") || strings.HasSuffix(strings.TrimRight(l, " \t"), `\`) {
+			if breaksLine(l) {
 				c.fail(rel, line, "quadlet: the line holds a line break or ends in a backslash")
 				continue
 			}
@@ -455,6 +584,15 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 			} else if listQuadletKeys[k] && v == "" {
 				// Quadlet reads an empty value as: clear the list so far.
 				c.fail(rel, line, "quadlet: an empty %s= clears what stead sets", k)
+			}
+			// User= and Group= are also keys of a systemd service, where they do not touch the container.
+			if s.name == "Container" {
+				if key := replaces[k]; key != "" {
+					c.fail(rel, line, "quadlet: %s= is set by the key %s", k, key)
+				}
+				if key := clears[k]; key != "" && v == "" {
+					c.fail(rel, line, "quadlet: an empty %s= clears what %s sets", k, key)
+				}
 			}
 			if k == "PodmanArgs" {
 				if f := steadFlag(strings.Fields(v)); f != "" {

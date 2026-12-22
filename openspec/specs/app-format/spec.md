@@ -5,7 +5,7 @@ An app file, apps/<name>.yml in a layer or an image, defines one container or on
 
 ## Requirements
 ### Requirement: Single container keys
-A single-container app SHALL use only the keys `image` (required), `port`, `host_port`, `publish` (list of `ip:host:container[/proto]` values), `volumes`, `env`, `memory` (required), `cpus`, `health`, `rollback`, `autostart`, `host_root`, `network`, `secrets` and `quadlet`, and a key named after a plugin that takes app settings. Any other key SHALL fail.
+A single-container app SHALL use only the keys `image` (required), `port`, `host_port`, `publish` (list of `ip:host:container[/proto]` values), `volumes`, `env`, `memory` (required), `cpus`, `command`, `user`, `cap_add`, `tmpfs`, `health`, `rollback`, `autostart`, `host_root`, `network`, `secrets` and `quadlet`, and a key named after a plugin that takes app settings. Any other key SHALL fail.
 
 #### Scenario: App without memory
 - **WHEN** `images/web/apps/y.yml` has no `memory` key
@@ -104,12 +104,70 @@ An `env` value SHALL NOT hold a line break, because Podman reads the env file li
 - **WHEN** the `env` key `B` on line 7 of `images/web/apps/y.yml` has a value of two lines
 - **THEN** stead prints `images/web/apps/y.yml:7: env: B: the value holds a line break` and exits 1
 
+### Requirement: Command
+`command` SHALL be a string, the arguments that the container gets in place of its image's default command. Its words and quotes are read as in a raw `Exec=` line, but `$` and `%` SHALL reach the container as written. A value that is empty, holds a line break or ends in a backslash SHALL fail.
+
+#### Scenario: Command with a line break
+- **WHEN** line 3 of `images/web/apps/a.yml` is `command: "run\nnow"`
+- **THEN** stead prints `images/web/apps/a.yml:3: command: want one line that is not empty and does not end in a backslash` and exits 1
+
+### Requirement: Words of a command
+An empty quoted word in `command` SHALL fail, because quadlet cuts the command off there, but empty quotes in a longer word, such as `a""b`, SHALL pass. A backslash before anything but `a`, `b`, `f`, `n`, `r`, `t`, `v`, `s`, `\`, `"` or `'` SHALL fail, because quadlet drops a command with an unknown escape, and turns one such as `\x24` into a `$` that systemd expands. A NUL, U+0080, or white space other than a space or tab at either end SHALL fail, because quadlet can drop or change it.
+
+#### Scenario: Command with an empty word
+- **WHEN** line 3 of `images/web/apps/a.yml` is `command: redis-server --save "" --appendonly no`
+- **THEN** stead prints `images/web/apps/a.yml:3: command: want no empty word such as "", because quadlet cuts the command off there` and exits 1
+
+#### Scenario: Command with an escape that quadlet does not know
+- **WHEN** line 3 of `images/web/apps/a.yml` is `command: echo \$HOME`
+- **THEN** stead prints `images/web/apps/a.yml:3: command: want a backslash only before a, b, f, n, r, t, v, s, \, " or '` and exits 1
+
+#### Scenario: Command that ends in a no-break space
+- **WHEN** line 3 of `images/web/apps/a.yml` is `command: "run a \_"`
+- **THEN** stead prints `images/web/apps/a.yml:3: command: want no NUL or U+0080, and no white space other than a space or tab, such as a no-break space, at the start or end` and exits 1
+
+### Requirement: User
+`user` SHALL be a user name or number, with an optional `:` and group name or number, such as `0`, `postgres` or `1000:1000`, with or without YAML quotes. A name SHALL hold only letters, digits, `_`, `.` and `-`, and SHALL NOT start with `.` or `-`. Any other value, an empty one included, SHALL fail.
+
+#### Scenario: User that is not a name or number
+- **WHEN** line 3 of `images/web/apps/a.yml` is `user: 1000 1000`
+- **THEN** stead prints `images/web/apps/a.yml:3: user: want a name or number, with an optional :group, not "1000 1000"` and exits 1
+
+### Requirement: Added capabilities
+Each `cap_add` entry SHALL be `ALL` or the name of a capability in capabilities(7), in capitals, with or without `CAP_`. Any other entry, a null one included, SHALL fail at its line.
+
+#### Scenario: Capability that does not exist
+- **WHEN** a `cap_add` entry on line 5 of `images/web/apps/a.yml` is `NET_ADMINS`
+- **THEN** stead prints `images/web/apps/a.yml:5: cap_add: not ALL or a capability such as CHOWN or CAP_CHOWN: "NET_ADMINS"` and exits 1
+
+#### Scenario: Empty cap_add entry
+- **WHEN** the `cap_add` list of `images/web/apps/a.yml` holds a bare `-` on lines 4 and 6 and `NET_ADMINS` on line 7
+- **THEN** stead prints `images/web/apps/a.yml:4: cap_add: the entry is empty`, the same for line 6, and the failure of `NET_ADMINS` at line 7, and exits 1
+
+### Requirement: Tmpfs entries
+Each `tmpfs` entry SHALL be an absolute container path with optional `:options`, such as `/run` or `/run/app:size=64m,mode=1777`. An entry of another form, or with white space or a backslash, or a null entry, SHALL fail at its line. `$` and `%` SHALL reach Podman as written, because an option such as `size=50%` holds a `%`.
+
+#### Scenario: Tmpfs with white space
+- **WHEN** a `tmpfs` entry on line 5 of `images/web/apps/a.yml` is `/run/my app`
+- **THEN** stead prints `images/web/apps/a.yml:5: tmpfs: want /path[:options] with no white space or backslash, not "/run/my app"` and exits 1
+
+#### Scenario: Empty tmpfs entry
+- **WHEN** a `tmpfs` entry on line 21 of `images/db/apps/forum.yml` is a bare `-`
+- **THEN** stead prints `images/db/apps/forum.yml:21: tmpfs: the entry is empty` and exits 1
+
 ### Requirement: Raw quadlet lines
 `quadlet` SHALL map `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line SHALL fail when stead writes its key, with or without spaces around the `=`, except the keys the next requirements name. The list keys `After`, `Requires`, `EnvironmentFile`, `DropCapability`, `PodmanArgs` and `Secret` only add, so each SHALL fail when empty, which clears it. A line that holds a line break or ends in a backslash SHALL fail, because systemd joins it to the next line.
 
 #### Scenario: Raw Volume= line
 - **WHEN** a `quadlet` `Container` line in `images/web/apps/site.yml` on line 21 is `Volume=/srv:/srv`
 - **THEN** stead prints `images/web/apps/site.yml:21: quadlet: Volume= is set by stead` and exits 1
+
+### Requirement: Raw lines beside an app key
+A raw `Container` line `Exec=` SHALL fail when the app sets `command`, and a raw `Container` line `User=` or `Group=` SHALL fail when the app sets `user`, because the raw line would win or mix with the key. Raw `AddCapability=` and `Tmpfs=` lines only add to `cap_add` and `tmpfs`, so each SHALL fail only when the app sets that key and the line is empty, which clears the list.
+
+#### Scenario: Raw Exec= line beside command
+- **WHEN** `images/web/apps/a.yml` sets `command: run`, and a `quadlet` `Container` line on line 6 is `Exec=other`
+- **THEN** stead prints `images/web/apps/a.yml:6: quadlet: Exec= is set by the key command` and exits 1
 
 ### Requirement: Raw hardening lines
 A raw `quadlet` line that sets `LockPersonality`, `RestrictRealtime`, `RestrictSUIDSGID` or `NoNewPrivileges` SHALL pass, because these are hardening defaults an app may turn off.
@@ -141,7 +199,7 @@ A `PodmanArgs` line SHALL fail when it passes `--name`, `--pod`, `--userns`, `--
 - **THEN** stead prints `images/web/apps/site.yml:21: quadlet: PodmanArgs= passes --network, which is set by stead` and exits 1
 
 ### Requirement: Pod keys
-An app with `containers:` SHALL be a pod. Its top level SHALL hold only `containers`, `host_port`, `port` (the container port `host_port` publishes), `publish`, `network`, `rollback`, `autostart` and keys named after plugins that take app settings, because Podman publishes ports and joins networks on the pod. A member key (`image`, `health`, `memory`, `cpus`, `volumes`, `env`, `secrets` or `quadlet`) at the top level SHALL fail. `containers` SHALL hold at least one member.
+An app with `containers:` SHALL be a pod. Its top level SHALL hold only `containers`, `host_port`, `port`, `publish`, `network`, `rollback`, `autostart` and keys named after plugins that take app settings, because Podman publishes ports and joins networks on the pod. A member key (`image`, `health`, `memory`, `cpus`, `command`, `user`, `cap_add`, `tmpfs`, `volumes`, `env`, `secrets` or `quadlet`) at the top level SHALL fail. `containers` SHALL hold at least one member.
 
 #### Scenario: Pod with every key
 - **WHEN** pod app `forum` sets every pod-level key, `port: 3000` among them, and its members set every member key
@@ -156,7 +214,7 @@ An app with `containers:` SHALL be a pod. Its top level SHALL hold only `contain
 - **THEN** stead prints `images/db/apps/forum.yml:3: containers: a pod needs at least one member` and exits 1
 
 ### Requirement: Pod members
-Each member SHALL hold only `name` (required), `image` (required), `health`, `memory` (required), `cpus`, `volumes`, `env`, `secrets` and `quadlet`. Two members of one pod SHALL NOT have the same `name`. Members MAY name the same secret. stead SHALL check each member against its own lines, also when another member is null. A pod-level key on a member (`host_port`, `port`, `publish`, `network`, `rollback` or `autostart`) SHALL fail.
+Each member SHALL hold only `name` (required), `image` (required), `health`, `memory` (required), `cpus`, `command`, `user`, `cap_add`, `tmpfs`, `volumes`, `env`, `secrets` and `quadlet`. Two members of one pod SHALL NOT have the same `name`. Members MAY name the same secret. stead SHALL check each member against its own lines, also when another member is null. A pod-level key on a member (`host_port`, `port`, `publish`, `network`, `rollback` or `autostart`) SHALL fail.
 
 #### Scenario: Member sets host_port
 - **WHEN** a member of the pod app `images/db/apps/forum.yml` sets `host_port: 8081` on line 9

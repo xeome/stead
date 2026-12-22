@@ -66,6 +66,8 @@ host_port: 8080
 memory: 256M
 ```
 
+stead drops all capabilities, so some images need more keys to start. `command`, `user`, `cap_add` (`ALL` passes with a warning) and `tmpfs` are named as in Docker Compose. `command` takes only a string, and its `$` and `%` reach the container as written.
+
 4. Add a host. `ssh_host_key` is the machine's SSH host key. `ssh-keyscan -t ed25519 <machine>` prints it.
 
 ```yaml

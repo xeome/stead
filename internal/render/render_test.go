@@ -163,6 +163,30 @@ TimeoutStartSec=300
 WantedBy=multi-user.target
 `
 
+const containerKeys = `command: sh -c "echo $HOME ${X} %F" 'a  b'
+user: 1000:1000
+cap_add: [NET_BIND_SERVICE, CAP_KILL]
+tmpfs: [/run, "/run/$app:size=50%,mode=1777"]
+`
+
+const containerKeyLines = `Exec=sh -c "echo $$HOME $${X} %%F" 'a  b'
+User=1000:1000
+AddCapability=NET_BIND_SERVICE
+AddCapability=CAP_KILL
+Tmpfs=/run
+Tmpfs=/run/$$app:size=50%%,mode=1777
+`
+
+func withContainerKeys(unit string) string {
+	return strings.Replace(unit, "AddCapability=CHOWN\n", containerKeyLines+"AddCapability=CHOWN\n", 1)
+}
+
+func withAllCaps(unit string) string {
+	return strings.NewReplacer("DropCapability=ALL\n", "", "AddCapability=CHOWN\n", "AddCapability=ALL\nAddCapability=CHOWN\n").Replace(unit)
+}
+
+var appKeys = replace(site, "network: own\n", "network: own\n"+containerKeys)
+
 var forumPod = `[Pod]
 PodName=forum
 UserNS=auto
@@ -227,6 +251,22 @@ func TestImageFiles(t *testing.T) {
 		{name: "App with only a secret file entry", image: "web",
 			muts: []mutation{write(y, "image: registry.example.com/y:1\nmemory: 64M\nsecrets: [site/KEY:/run/k]\n")},
 			path: units + "y.container", lines: []string{"Requires=stead-secrets.service", "After=stead-secrets.service"}},
+		{name: "App with command, user, cap_add and tmpfs", image: "web", muts: []mutation{appKeys},
+			files: map[string]string{units + "site.container": withContainerKeys(siteUnit)}},
+		{name: "Pod member with command, user, cap_add and tmpfs", image: "db",
+			muts:  []mutation{replace(forum, "    memory: 256M\n", "    memory: 256M\n    "+strings.ReplaceAll(strings.TrimSpace(containerKeys), "\n", "\n    ")+"\n")},
+			files: map[string]string{units + "forum-app.container": withContainerKeys(forumApp)}},
+		{name: "App with every capability", image: "web", muts: []mutation{replace(site, "network: own\n", "network: own\ncap_add: [ALL]\n")},
+			files: map[string]string{units + "site.container": withAllCaps(siteUnit)}},
+		{name: "Pod member with every capability", image: "db",
+			muts:  []mutation{replace(forum, "    memory: 256M\n", "    memory: 256M\n    cap_add: [ALL]\n")},
+			files: map[string]string{units + "forum-app.container": withAllCaps(forumApp)},
+			path:  units + "forum-db.container", lines: []string{"DropCapability=ALL"}},
+		{name: "Raw line AddCapability=ALL", image: "web", muts: []mutation{replace(site, "AddCapability=CHOWN", "AddCapability=ALL")},
+			files: map[string]string{units + "site.container": strings.Replace(siteUnit, "AddCapability=CHOWN", "AddCapability=ALL", 1)}},
+		{name: "App with an unquoted user 0", image: "web",
+			muts: []mutation{replace(y, "memory: 64M\n", "memory: 64M\nuser: 0\n")},
+			path: units + "y.container", lines: []string{"User=0"}},
 		{name: "App with autostart: false", image: "web",
 			muts: []mutation{replace(y, "memory: 64M\n", "memory: 64M\nautostart: false\n")},
 			path: units + "y.container", lines: []string{"Restart=on-failure"},
@@ -517,7 +557,7 @@ func quadlet(t *testing.T, tree render.Tree) string {
 }
 
 func TestQuadletAcceptsTheUnits(t *testing.T) {
-	r := load(t, fileEntry)
+	r := load(t, fileEntry, appKeys)
 	for _, name := range slices.Sorted(maps.Keys(r.Images)) {
 		t.Run(name, func(t *testing.T) {
 			levels, fails := render.Image(r, name, pin)
@@ -539,6 +579,15 @@ func TestQuadletAcceptsTheUnits(t *testing.T) {
 				t.Errorf("image %s has no container unit", name)
 			}
 		})
+	}
+}
+
+func TestQuadletKeepsTheWordsOfACommand(t *testing.T) {
+	out := quadlet(t, image(t, "web", appKeys))
+	// The words sh, -c, echo $HOME ${X} %F and a  b, as systemd reads them: $$ is $, %% is % and \x20 is a space.
+	want := digest + ` sh -c "echo\x20$$HOME\x20$${X}\x20%%F" "a\x20\x20b"`
+	if !slices.ContainsFunc(lines(out), func(l string) bool { return strings.HasPrefix(l, "ExecStart=") && strings.HasSuffix(l, want) }) {
+		t.Errorf("no ExecStart= line ends with %s:\n%s", want, out)
 	}
 }
 
@@ -631,7 +680,8 @@ func TestWriteFolderModes(t *testing.T) {
 }
 
 // The check denies a raw quadlet key from repo.SteadQuadletKeys, so every key
-// that render writes into a container unit has to be in that table.
+// that render writes into a container unit has to be in that table. The keys of
+// command, user, cap_add and tmpfs are not: a raw line may set them in an app without these.
 func TestSteadQuadletKeys(t *testing.T) {
 	r := load(t, fileEntry)
 	own := map[string][]string{}

@@ -5,11 +5,18 @@ An image carries files that stead generates from its apps, and the `rootfs/` fil
 
 ## Requirements
 ### Requirement: Quadlet units per app
-A single-container app `<app>` SHALL become `/usr/share/containers/systemd/<app>.container` with `ContainerName=<app>`. Every container unit SHALL hold `Pull=never`, `GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage`, `NoNewPrivileges=true`, `DropCapability=ALL` and `HealthCmd=none`, and in its service `RestartSec=10`, `LockPersonality=true`, `RestrictRealtime=true` and `RestrictSUIDSGID=true`. The raw `quadlet` lines SHALL come last in their section.
+A single-container app `<app>` SHALL become `/usr/share/containers/systemd/<app>.container` with `ContainerName=<app>`. Every container unit SHALL hold `Pull=never`, `GlobalArgs=--storage-opt=additionalimagestore=/usr/lib/bootc/storage`, `NoNewPrivileges=true` and `HealthCmd=none`, and in its service `RestartSec=10`, `LockPersonality=true`, `RestrictRealtime=true` and `RestrictSUIDSGID=true`. The raw `quadlet` lines SHALL come last in their section.
 
 #### Scenario: Single app becomes a container unit
 - **WHEN** image `web` holds app `site` with the raw `Container` line `AddCapability=CHOWN`
 - **THEN** `site.container` holds `ContainerName=site` and `Pull=never`, and `AddCapability=CHOWN` is the last line of `[Container]`
+
+### Requirement: Dropped capabilities
+Every container unit SHALL hold `DropCapability=ALL`, except that of a container whose `cap_add` holds `ALL`, because Podman refuses to add and drop all together. The other members of its pod SHALL keep the line.
+
+#### Scenario: App with every capability
+- **WHEN** app `site` sets `cap_add: [ALL]`
+- **THEN** `site.container` holds `AddCapability=ALL` and no `DropCapability=ALL`
 
 ### Requirement: App keys in the unit
 A container unit SHALL hold `Memory=` from `memory`, `PodmanArgs=--cpus=` from `cpus`, and for each bare `secrets` name `x` the line `EnvironmentFile=/run/stead/secrets/x.env`. Any `secrets` entry SHALL add `Requires=stead-secrets.service` and `After=stead-secrets.service`. A key that the app does not set SHALL add no line.
@@ -17,6 +24,13 @@ A container unit SHALL hold `Memory=` from `memory`, `PodmanArgs=--cpus=` from `
 #### Scenario: App with neither host_port nor secrets
 - **WHEN** app `y` sets only `image` and `memory: 64M`
 - **THEN** `y.container` holds `Memory=64M`, and no `[Unit]` section, `PublishPort=` line or `PodmanArgs=--cpus=` line
+
+### Requirement: Command, user, capabilities and tmpfs in the unit
+`command` SHALL become `Exec=` and `user` SHALL become `User=`. Each `cap_add` entry SHALL become an `AddCapability=` line and each `tmpfs` entry a `Tmpfs=` line, in list order. `Exec=` and `Tmpfs=` SHALL hold each `$` and `%` twice, because systemd expands a single one. These lines SHALL come before the raw `Container` lines.
+
+#### Scenario: App with command, user, cap_add and tmpfs
+- **WHEN** app `site` sets `command: sh -c "echo $HOME ${X} %F" 'a  b'`, `user: 1000:1000`, `cap_add: [NET_BIND_SERVICE, CAP_KILL]` and `tmpfs: [/run, "/run/$app:size=50%,mode=1777"]`, and has the raw `Container` line `AddCapability=CHOWN`
+- **THEN** `[Container]` of `site.container` ends with the lines `Exec=sh -c "echo $$HOME $${X} %%F" 'a  b'`, `User=1000:1000`, `AddCapability=NET_BIND_SERVICE`, `AddCapability=CAP_KILL`, `Tmpfs=/run`, `Tmpfs=/run/$$app:size=50%%,mode=1777` and `AddCapability=CHOWN`
 
 ### Requirement: Secret file entries in the unit
 For each file entry `x/KEY:/path` in `secrets`, a container unit SHALL hold `Secret=stead-x_KEY,type=mount,target=/path` and no `EnvironmentFile=` line for that entry. These lines SHALL come in list order, after stead's own `EnvironmentFile=` lines and before the raw quadlet lines.
