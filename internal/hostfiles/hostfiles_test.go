@@ -31,6 +31,7 @@ const (
 	redRecord   = "usr/lib/greenboot/red.d/50-stead-bad-digest.sh"
 	redCounter  = "usr/lib/greenboot/red.d/40-stead-boot-counter.sh"
 	redAlert    = "usr/lib/greenboot/red.d/60-stead-alert.sh"
+	leftover    = "usr/libexec/stead/clear-boot-counter"
 	secrets     = "usr/libexec/stead/secrets"
 	badList     = "var/lib/stead/bad-digests"
 	systemUnits = "usr/lib/systemd/system/"
@@ -313,25 +314,55 @@ func TestRedBootRecord(t *testing.T) {
 	})
 }
 
-func TestBootCounter(t *testing.T) {
-	const stat = `#!/bin/sh
+func (h *host) bootTools(fstype, grubenv string, mountFails bool) {
+	h.t.Helper()
+	h.env = append(h.env, "FSTYPE="+fstype, "GRUBENV="+grubenv)
+	if mountFails {
+		h.env = append(h.env, "MOUNT_FAILS=1")
+	}
+	writeFile(h.t, filepath.Join(h.tmp, "bin/stat"), `#!/bin/sh
 [ "$*" = "-f -c %T /boot" ] || exit 64
 echo "$FSTYPE"
-`
-	const editenv = `#!/bin/sh
-echo "$*" >>"$OUT/grub2-editenv.log"
+`, 0o755)
+	writeFile(h.t, filepath.Join(h.tmp, "bin/mount"), `#!/bin/sh
+echo "mount $*" >>"$OUT/boot.log"
+[ "$*" = "-o remount,rw /boot" ] || exit 64
+[ -e "$OUT/mounted" ] && [ -z "$MOUNT_FAILS" ] || exit 32
+touch "$OUT/writable"
+`, 0o755)
+	writeFile(h.t, filepath.Join(h.tmp, "bin/grub2-editenv"), `#!/bin/sh
+echo "grub2-editenv $*" >>"$OUT/boot.log"
 case "$*" in
-"/boot/grub2/grubenv list") printf '%s' "$GRUBENV" ;;
-"/boot/grub2/grubenv set "*) ;;
+"/boot/grub2/grubenv list") touch "$OUT/mounted" && printf '%s' "$GRUBENV" ;;
+"/boot/grub2/grubenv set "* | "/boot/grub2/grubenv unset "*) [ -e "$OUT/writable" ] ;;
 *) exit 64 ;;
 esac
-`
+`, 0o755)
+}
+
+func (h *host) bootCalls() (all, writes []string) {
+	h.t.Helper()
+	b, err := os.ReadFile(filepath.Join(h.tmp, "boot.log"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		h.t.Fatal(err)
+	}
+	for c := range strings.Lines(string(b)) {
+		c = strings.TrimSuffix(c, "\n")
+		all = append(all, c)
+		if strings.Contains(c, "set ") {
+			writes = append(writes, c)
+		}
+	}
+	return all, writes
+}
+
+func TestBootCounter(t *testing.T) {
 	for _, tc := range []struct {
 		name, fstype, grubenv string
 		want                  []string
 	}{
-		{"Red boot on a btrfs /boot counts down", "btrfs", "env_block=512+1\nboot_counter=3\n", []string{"/boot/grub2/grubenv set boot_counter=2"}},
-		{"btrfs at 1", "btrfs", "boot_counter=1\n", []string{"/boot/grub2/grubenv set boot_counter=0"}},
+		{"Red boot on a btrfs /boot counts down", "btrfs", "env_block=512+1\nboot_counter=3\n", []string{"grub2-editenv /boot/grub2/grubenv set boot_counter=2"}},
+		{"btrfs at 1", "btrfs", "boot_counter=1\n", []string{"grub2-editenv /boot/grub2/grubenv set boot_counter=0"}},
 		{"ext4", "ext2/ext3", "boot_counter=3\n", nil},
 		{"btrfs at 0", "btrfs", "boot_counter=0\n", nil},
 		{"btrfs at -1", "btrfs", "boot_counter=-1\n", nil},
@@ -339,26 +370,66 @@ esac
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t, Settings{})
-			writeFile(t, filepath.Join(h.tmp, "bin/stat"), stat, 0o755)
-			writeFile(t, filepath.Join(h.tmp, "bin/grub2-editenv"), editenv, 0o755)
-			if code := h.run(redCounter, "FSTYPE="+tc.fstype, "GRUBENV="+tc.grubenv); code != 0 {
-				t.Fatalf("red.d counter exits %d, want 0", code)
+			h.bootTools(tc.fstype, tc.grubenv, false)
+			if code := h.run(redCounter); code != 0 {
+				t.Errorf("red.d counter exits %d, want 0", code)
 			}
-			b, err := os.ReadFile(filepath.Join(h.tmp, "grub2-editenv.log"))
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				t.Fatal(err)
-			}
-			var writes []string
-			for _, c := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
-				if strings.Contains(c, " set ") {
-					writes = append(writes, c)
-				}
-			}
-			if !slices.Equal(writes, tc.want) {
-				t.Errorf("grub2-editenv writes %q, want %q", writes, tc.want)
+			if _, writes := h.bootCalls(); !slices.Equal(writes, tc.want) {
+				t.Errorf("writes %q, want %q", writes, tc.want)
 			}
 		})
 	}
+	t.Run("btrfs that stays read-only", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		h.bootTools("btrfs", "boot_counter=3\n", true)
+		if code := h.run(redCounter); code == 0 {
+			t.Error("red.d counter exits 0, want a failure")
+		}
+		if _, writes := h.bootCalls(); writes != nil {
+			t.Errorf("writes %q, want none", writes)
+		}
+	})
+}
+
+func TestLeftoverCounter(t *testing.T) {
+	unset := []string{"grub2-editenv /boot/grub2/grubenv unset boot_counter"}
+	for _, tc := range []struct {
+		name, grubenv string
+		want          []string
+	}{
+		{"Counter is removed after greenboot gave up", "boot_success=0\nboot_counter=0\n", unset},
+		{"at -1", "boot_success=0\nboot_counter=-1\n", unset},
+		{"at 1", "boot_success=0\nboot_counter=1\n", nil},
+		{"without a counter", "boot_success=0\n", nil},
+		{"Counter stays after a failed rollback", "boot_counter=0\ngreenboot_next_deployment_id=sha256:6429bcd6\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHost(t, Settings{})
+			h.bootTools("ext2/ext3", tc.grubenv, false)
+			if code := h.run(leftover, "SERVICE_RESULT=exit-code"); code != 0 {
+				t.Errorf("clear-boot-counter exits %d, want 0", code)
+			}
+			if _, writes := h.bootCalls(); !slices.Equal(writes, tc.want) {
+				t.Errorf("writes %q, want %q", writes, tc.want)
+			}
+		})
+	}
+	t.Run("after a check that passed", func(t *testing.T) {
+		h := newHost(t, Settings{})
+		h.bootTools("ext2/ext3", "boot_counter=0\n", false)
+		if code := h.run(leftover, "SERVICE_RESULT=success"); code != 0 {
+			t.Errorf("clear-boot-counter exits %d, want 0", code)
+		}
+		if all, _ := h.bootCalls(); all != nil {
+			t.Errorf("calls %q, want none", all)
+		}
+	})
+	t.Run("drop-in", func(t *testing.T) {
+		got := dropInLines(t, "greenboot-healthcheck.service.d/50-stead-boot-counter.conf")
+		if want := []string{"[Service]ExecStopPost=/" + leftover}; !slices.Equal(got, want) {
+			t.Errorf("drop-in holds %q, want %q", got, want)
+		}
+	})
 }
 
 func TestAlert(t *testing.T) {
@@ -700,23 +771,25 @@ func TestWrite(t *testing.T) {
 		want := map[string]os.FileMode{
 			"etc/subgid": 0o644,
 			"etc/subuid": 0o644,
-			"usr/lib/greenboot/red.d/40-stead-boot-counter.sh":                        0o755,
-			"usr/lib/greenboot/red.d/50-stead-bad-digest.sh":                          0o755,
-			"usr/lib/greenboot/red.d/60-stead-alert.sh":                               0o755,
-			"usr/lib/stead/registry":                                                  0o644,
-			"usr/lib/stead/secret-files":                                              0o644,
-			"usr/lib/systemd/journald.conf.d/50-stead.conf":                           0o644,
-			systemUnits + "greenboot-set-rollback-trigger.service.d/50-shutdown.conf": 0o644,
-			systemUnits + "podman.service.d/50-bootc-store.conf":                      0o644,
-			systemUnits + "stead-alert@.service":                                      0o644,
-			systemUnits + "stead-secrets.service":                                     0o644,
-			systemUnits + "stead-update.service":                                      0o644,
-			systemUnits + "stead-update.timer":                                        0o644,
-			"usr/lib/tmpfiles.d/stead.conf":                                           0o644,
-			"usr/libexec/stead/alert":                                                 0o755,
-			"usr/libexec/stead/secrets":                                               0o755,
-			"usr/libexec/stead/unit-failed":                                           0o755,
-			"usr/libexec/stead/update":                                                0o755,
+			"usr/lib/greenboot/red.d/40-stead-boot-counter.sh":                         0o755,
+			"usr/lib/greenboot/red.d/50-stead-bad-digest.sh":                           0o755,
+			"usr/lib/greenboot/red.d/60-stead-alert.sh":                                0o755,
+			"usr/lib/stead/registry":                                                   0o644,
+			"usr/lib/stead/secret-files":                                               0o644,
+			"usr/lib/systemd/journald.conf.d/50-stead.conf":                            0o644,
+			systemUnits + "greenboot-healthcheck.service.d/50-stead-boot-counter.conf": 0o644,
+			systemUnits + "greenboot-set-rollback-trigger.service.d/50-shutdown.conf":  0o644,
+			systemUnits + "podman.service.d/50-bootc-store.conf":                       0o644,
+			systemUnits + "stead-alert@.service":                                       0o644,
+			systemUnits + "stead-secrets.service":                                      0o644,
+			systemUnits + "stead-update.service":                                       0o644,
+			systemUnits + "stead-update.timer":                                         0o644,
+			"usr/lib/tmpfiles.d/stead.conf":                                            0o644,
+			"usr/libexec/stead/alert":                                                  0o755,
+			"usr/libexec/stead/clear-boot-counter":                                     0o755,
+			"usr/libexec/stead/secrets":                                                0o755,
+			"usr/libexec/stead/unit-failed":                                            0o755,
+			"usr/libexec/stead/update":                                                 0o755,
 		}
 		got := map[string]os.FileMode{}
 		err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -808,14 +881,15 @@ func TestWrite(t *testing.T) {
 	})
 }
 
-func TestShutdownDropIn(t *testing.T) {
+func dropInLines(t *testing.T, name string) []string {
+	t.Helper()
 	dir := t.TempDir()
 	if _, _, err := Write(dir, Settings{}); err != nil {
 		t.Fatal(err)
 	}
 	var got []string
 	section := ""
-	for _, line := range strings.Split(readFile(t, filepath.Join(dir, systemUnits+"greenboot-set-rollback-trigger.service.d/50-shutdown.conf")), "\n") {
+	for _, line := range strings.Split(readFile(t, filepath.Join(dir, systemUnits+name)), "\n") {
 		switch {
 		case line == "" || strings.HasPrefix(line, "#"):
 		case strings.HasPrefix(line, "["):
@@ -824,6 +898,11 @@ func TestShutdownDropIn(t *testing.T) {
 			got = append(got, section+line)
 		}
 	}
+	return got
+}
+
+func TestShutdownDropIn(t *testing.T) {
+	got := dropInLines(t, "greenboot-set-rollback-trigger.service.d/50-shutdown.conf")
 	if want := []string{"[Unit]Conflicts=final.target", "[Unit]Before=final.target"}; !slices.Equal(got, want) {
 		t.Errorf("drop-in holds %q, want %q", got, want)
 	}

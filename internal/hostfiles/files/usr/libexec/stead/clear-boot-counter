@@ -1,0 +1,14 @@
+#!/bin/sh
+# When greenboot gives up, it leaves boot_counter at 0. Then GRUB starts the
+# second boot entry at every boot: the old image after an update, or the
+# firmware menu on a host with one image.
+# At the shutdown of a healthy host an automatic /boot can no longer be read.
+[ "$SERVICE_RESULT" != success ] || exit 0
+# This read also mounts an automatic /boot, which the remount needs.
+vars=$(grub2-editenv /boot/grub2/grubenv list)
+case $(printf '%s\n' "$vars" | sed -n 's/^boot_counter=//p') in 0 | -*) ;; *) exit 0 ;; esac
+# Still set after the last try, it means that greenboot's own rollback failed.
+# Then the second entry is the way back to the old image.
+case $vars in *greenboot_next_deployment_id=*) exit 0 ;; esac
+# The unit has PrivateMounts=yes, so /boot stays read-only for everything else.
+mount -o remount,rw /boot && grub2-editenv /boot/grub2/grubenv unset boot_counter

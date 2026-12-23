@@ -1,7 +1,7 @@
 # host-files Specification
 
 ## Purpose
-Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key, the registry login, the subordinate IDs that apps run in and a boot-time relabel of the host's SSH key. stead writes them into the build context of each image and switches them on by the image's and the host's data. On a host whose `/boot` is on btrfs, a boot that fails its health checks counts the GRUB boot counter down, so a bad image whose boots fail their health checks rolls back.
+Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key, the registry login, the subordinate IDs that apps run in and a boot-time relabel of the host's SSH key. stead writes them into the build context of each image and switches them on by the image's and the host's data. On a host whose `/boot` is on btrfs, a boot that fails its health checks counts the GRUB boot counter down, so a bad image whose boots fail their health checks rolls back. On every host, stead removes the counter that greenboot leaves behind when it gives up, so the host can be rebooted and updated like any other.
 
 ## Requirements
 ### Requirement: Updater
@@ -25,11 +25,22 @@ When a boot fails its health checks, the host SHALL add the digest of the booted
 - **THEN** the file holds exactly `sha256:eabb646d…` and then `sha256:6db06b24…`, each on one line
 
 ### Requirement: Boot counter on btrfs
-When `/boot` is on btrfs and `boot_counter` is above 0, a boot that fails its health checks SHALL lower it by one before greenboot reads it. On any other file system, stead SHALL NOT change `boot_counter`.
+When `/boot` is on btrfs and `boot_counter` is above 0, a boot that fails its health checks SHALL lower it by one before greenboot reads it, also when `/boot` is mounted read-only. When `/boot` cannot be made writable, stead SHALL write nothing and log the reason. On any other file system, stead SHALL NOT change `boot_counter`, except to remove it after greenboot has given up.
 
 #### Scenario: Red boot on a btrfs /boot counts down
-- **WHEN** `/boot` is on btrfs, `grub2-editenv /boot/grub2/grubenv list` shows `boot_counter=3`, and a boot fails its health checks
+- **WHEN** `/boot` is on btrfs and mounted read-only, `grub2-editenv /boot/grub2/grubenv list` shows `boot_counter=3`, and a boot fails its health checks
 - **THEN** `grub2-editenv /boot/grub2/grubenv list` shows `boot_counter=2`
+
+### Requirement: Left-over boot counter
+When a boot fails its health checks and `boot_counter` is 0 or below, stead SHALL remove `boot_counter`, also when `/boot` is mounted read-only, so the host stays up and its next reboot starts the same image with four new tries. stead SHALL leave the counter alone while it is above 0, and while `greenboot_next_deployment_id` is set, because then the second boot entry is the way back from a failed rollback. After health checks that passed, stead SHALL NOT read or change it.
+
+#### Scenario: Counter is removed after greenboot gave up
+- **WHEN** a boot fails its health checks and `grub2-editenv /boot/grub2/grubenv list` shows `boot_counter=0` and no `greenboot_next_deployment_id`
+- **THEN** `grub2-editenv /boot/grub2/grubenv list` shows no `boot_counter`
+
+#### Scenario: Counter stays after a failed rollback
+- **WHEN** a boot fails its health checks and `grub2-editenv /boot/grub2/grubenv list` shows `boot_counter=0` and `greenboot_next_deployment_id=sha256:6429bcd6…`
+- **THEN** `grub2-editenv /boot/grub2/grubenv list` still shows `boot_counter=0`
 
 ### Requirement: Alert scripts
 `/usr/libexec/stead/alert <red|warning> <title>` SHALL run each executable in `/usr/lib/stead/alert.d` in name order with both arguments and the text from its own stdin. It SHALL stop a script after 40 seconds, go on when a script fails, and always exit 0. With no script it SHALL only log the alert. A boot that fails its health checks SHALL raise a `red` alert with the last 15 journal lines of `greenboot-healthcheck.service`.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Manual: it runs stead vm run with real VMs. It needs /dev/kvm, about 8 GB of
-# free memory and up to 15 minutes, plus the first download of the cloud disk.
+# free memory and about 30 minutes, plus the first download of the cloud disk.
 #
 # The host behind a registry login has a placeholder login and a public app image.
 # With these four set it has a real login and an app image that needs it:
@@ -10,10 +10,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-tmp=$(mktemp -d)
+# Not $TMPDIR, because red-test's second disk takes over 2 GB and /tmp is often RAM.
+tmp=$(mktemp -d -p /var/tmp)
 address=registry.example.com/stead-vm-smoke/app
 v2=localhost/stead-vm-smoke-$$:v2
-tags=("$v2" "$address:one-test" "$address:two-test" localhost/stead/vm-smoke:shared)
+tags=("$v2" "$address:one-test" "$address:two-test" "$address:red-test" localhost/stead/vm-smoke:shared)
 made=$tmp/made
 run=
 cleanup() {
@@ -40,10 +41,16 @@ v=$("$tmp/stead" version | head -n 1)
 mkdir -p "$repo/images/vm-smoke"
 echo "version: ${v%-dev}" >"$repo/stead.yml"
 printf 'address: %s\nfedora: 44\npublic: true\n' "$address" >"$repo/images/vm-smoke/image.yml"
-for h in one-test two-test; do
+for h in one-test two-test red-test; do
 	mkdir -p "$repo/hosts/$h/rootfs/usr/share/smoke"
 	printf 'image: vm-smoke\nhostname: %s.example.com\ntest_host: true\n' "$h" >"$repo/hosts/$h/host.yml"
 done
+install -D -m 755 /dev/stdin "$repo/hosts/red-test/rootfs/usr/lib/greenboot/check/required.d/90-smoke.sh" <<'EOS'
+#!/bin/sh
+[ -e /var/smoke-red ] || exit 0
+echo red >>/var/smoke-red
+exit 1
+EOS
 build() {
 	local code=0
 	(cd "$repo" && "$tmp/stead" build "$1") >"$tmp/log" 2>&1 || code=$?
@@ -81,7 +88,15 @@ fail() {
 	echo "vm-smoke: in the command: $*" >&2
 	exit 1
 }
-vm() { ssh -F "$STEAD_VM_SSH_CONFIG" "$@"; }
+vm() { ssh -F "$STEAD_VM_SSH_CONFIG" -o ConnectTimeout=5 -o ServerAliveInterval=5 "$@"; }
+boot_id() { vm "$1" cat /proc/sys/kernel/random/boot_id; }
+rebooted() {
+	local deadline=$((SECONDS + $3)) id
+	until id=$(boot_id "$1" 2>/dev/null) && [ "$id" != "$2" ]; do
+		[ $SECONDS -lt $deadline ] || return 1
+		sleep 2
+	done
+}
 # The state of this unit is the verdict of this boot's check.
 green() {
 	local deadline=$((SECONDS + 300))
@@ -89,6 +104,16 @@ green() {
 		[ $SECONDS -lt $deadline ] || fail "$1 is not green: $(vm "$1" 'journalctl -b -u greenboot-healthcheck --no-pager | tail -n 20' 2>&1)"
 		sleep 2
 	done
+}
+update() {
+	local boot booted
+	podman push -q --tls-verify=false --digestfile "$3/digest" "$2" "$STEAD_VM_REGISTRY/stead-vm-smoke/app:$1" >&2
+	boot=$(boot_id "$1")
+	vm "$1" systemctl start --no-block stead-update.service
+	rebooted "$1" "$boot" 600 || fail "$1 does not reboot into $2: $(vm "$1" 'journalctl -b -u stead-update --no-pager | tail -n 20' 2>&1)"
+	green "$1"
+	booted=$(vm "$1" bootc status --format=json | jq -r .status.booted.image.imageDigest)
+	[ "$booted" = "$(cat "$3/digest")" ] || fail "$1 booted $booted, not $(cat "$3/digest")"
 }
 EOS
 cat >"$tmp/two.sh" <<'EOS'
@@ -100,17 +125,7 @@ done
 [ "$(vm one-test cat /usr/share/smoke/version)" = v1 ] || fail "one-test does not run v1"
 echo "both green"
 
-podman push -q --tls-verify=false --digestfile "$1/digest" "$2" "$STEAD_VM_REGISTRY/stead-vm-smoke/app:one-test" >&2
-boot=$(vm one-test cat /proc/sys/kernel/random/boot_id)
-vm one-test systemctl start --no-block stead-update.service
-deadline=$((SECONDS + 600))
-until id=$(vm one-test cat /proc/sys/kernel/random/boot_id 2>/dev/null) && [ "$id" != "$boot" ]; do
-	[ $SECONDS -lt $deadline ] || fail "no reboot into v2: $(vm one-test 'journalctl -b -u stead-update --no-pager | tail -n 20' 2>&1)"
-	sleep 2
-done
-green one-test
-booted=$(vm one-test bootc status --format=json | jq -r .status.booted.image.imageDigest)
-[ "$booted" = "$(cat "$1/digest")" ] || fail "one-test booted $booted, not $(cat "$1/digest")"
+update one-test "$2" "$1"
 [ "$(vm one-test cat /usr/share/smoke/version)" = v2 ] || fail "one-test does not run v2"
 vm two-test true
 echo "updated"
@@ -120,6 +135,68 @@ start one-test two-test -- bash "$tmp/two.sh" "$tmp" "$v2" >"$tmp/stdout"
 finish 7
 [ "$(cat "$tmp/stdout")" = $'both green\nupdated' ] || fail "stdout of stead vm run: $(cat "$tmp/stdout")"
 ok "two hosts at once, both green, an update by digest, exit code 7 and nothing left"
+
+cat >"$tmp/red.sh" <<'EOS'
+. "$1/lib.sh"
+h=red-test
+gives_up() {
+	local boot now='' last='' same=0 tries deadline=$((SECONDS + 600))
+	boot=$(boot_id $h)
+	vm $h ': >/var/smoke-red && systemctl reboot' || true # the reboot drops the connection
+	rebooted $h "$boot" 180 || fail "$1: $h does not answer after a reboot"
+	# A next try would come within half a minute.
+	while [ $same -lt 30 ]; do
+		[ $SECONDS -lt $deadline ] || fail "$1: $h does not come to rest: $now"
+		now=$(vm $h 'cat /proc/sys/kernel/random/boot_id; wc -l </var/smoke-red; systemctl is-active greenboot-healthcheck.service' 2>/dev/null) || true
+		tries=$(sed -n 2p <<<"$now")
+		[ "${tries:-0}" -le 4 ] || fail "$1: $h keeps rebooting, this is boot $tries"
+		if [[ $now == *failed ]] && [ "$now" = "$last" ]; then same=$((same + 1)); else same=0; fi
+		last=$now
+		sleep 2
+	done
+	[ "$tries" = 4 ] || fail "$1: $h gave up after $tries boots"
+	now=$(vm $h grub2-editenv /boot/grub2/grubenv list)
+	[[ $now != *boot_counter=* ]] || fail "$1: $h gave up and kept the counter: $now"
+	vm $h '! touch /boot/smoke 2>/dev/null' || fail "$1: /boot is writable"
+	echo "$1: at rest after $tries boots ($SECONDS s)" >&2
+}
+
+green $h
+boot=$(vm $h findmnt -rno FSTYPE,OPTIONS /boot)
+[[ $boot == 'btrfs ro,'* ]] || fail "/boot is $boot, not a read-only btrfs"
+gives_up btrfs
+echo "btrfs"
+
+vm $h bash -s registry.example.com/stead-vm-smoke/app:$h <<'EOH' >&2
+set -euo pipefail
+podman pull -q "$1"
+podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+	-v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /root/.ssh:/keys:ro "$1" \
+	bootc install to-disk --wipe --filesystem ext4 --root-ssh-authorized-keys /keys/authorized_keys --target-imgref "$1" /dev/vdc
+mount --mkdir /dev/vdc3 /run/new
+etc=$(echo /run/new/ostree/deploy/default/deploy/*.0/etc)
+install -m 600 /etc/ssh/ssh_host_ed25519_key* "$etc/ssh/"
+install -m 644 /etc/containers/registries.conf.d/99-stead-vm.conf "$etc/containers/registries.conf.d/"
+umount /run/new
+efibootmgr -q -c -d /dev/vdc -p 2 -L ext4 -l '\EFI\fedora\shimx64.efi'
+EOH
+boot=$(boot_id $h)
+vm $h systemctl reboot || true
+rebooted $h "$boot" 180 || fail "the system on the ext4 disk does not come up"
+green $h
+[ "$(vm $h stat -f -c %T /boot)" = ext2/ext3 ] || fail "/boot is not on the ext4 disk"
+gives_up ext4
+# Only before the update, because after it the second boot entry is the old
+# image, and a host that keeps the counter comes back too.
+gives_up "ext4 after a plain reboot"
+update $h "$2" "$1"
+echo "ext4"
+EOS
+qemu-img create -q -f qcow2 "$tmp/ext4.qcow2" 30G
+start --qemu-args "red-test=-drive if=virtio,format=qcow2,file=$tmp/ext4.qcow2" red-test -- bash "$tmp/red.sh" "$tmp" "$v2" >"$tmp/stdout"
+finish 0
+[ "$(cat "$tmp/stdout")" = $'btrfs\next4' ] || fail "stdout of stead vm run: $(cat "$tmp/stdout")"
+ok "a check that always fails: four boots on btrfs and on ext4, a plain reboot and an update after it"
 
 start one-test -- true
 until compgen -G "/var/tmp/stead-vm-$run-*/one-test.console" >/dev/null; do
