@@ -49,6 +49,10 @@ var packages = []string{
 	"dnf clean all",
 	// /var and /run stay empty in a bootc image.
 	"rm -rf /var/cache/* /var/lib/dnf /var/log/dnf5.log /run/dnf",
+	// systemd-gpt-auto-generator can make this unit, which unmounts /boot after
+	// 120 s without use. That kills a boot check that still runs, because
+	// greenboot-healthcheck.service needs /boot, and then nothing rolls back.
+	"ln -sf /dev/null /usr/lib/systemd/system/boot.automount",
 }
 
 const tmpfs = "--mount=type=tmpfs,target=/tmp --mount=type=tmpfs,target=/run "
@@ -163,6 +167,7 @@ func switched(report []hostfiles.Unit, masked map[string]string, level func(mask
 // any output fails. A drop-in target with no unit file in the image is left
 // out, because verify does not find a unit that a generator makes at boot,
 // such as an app's service. A masked unit is left out, because verify fails on it.
+// is-enabled exits 1 for a disabled unit too, so only what it prints tells a mask.
 // ponytail: a drop-in for a unit type (service.d) or a name prefix (foo-.service.d) is not verified.
 func verifyCheck(files []string, masked map[string]string) []string {
 	units := map[string]string{}
@@ -189,7 +194,8 @@ func verifyCheck(files []string, masked map[string]string) []string {
 	for _, u := range slices.Sorted(maps.Keys(units)) {
 		add := `set -- "$@" ` + words([]string{u})
 		if name := units[u]; name != "" {
-			add = "if systemctl list-unit-files " + words([]string{name}) + " >/dev/null 2>&1; then " + add + "; fi"
+			name = words([]string{name})
+			add = "if systemctl list-unit-files " + name + ` >/dev/null 2>&1 && [ "$(systemctl is-enabled ` + name + ` 2>/dev/null)" != masked ]; then ` + add + "; fi"
 		}
 		out = append(out, add)
 	}

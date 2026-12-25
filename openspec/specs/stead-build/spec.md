@@ -74,12 +74,23 @@ The shared image SHALL hold greenboot from Fedora's packages, without `greenboot
 - **WHEN** the shared build runs on an `aarch64` machine
 - **THEN** it downloads `sops-v3.13.3.linux.arm64` and checks it against `53b0abacd38ef1b12a66d6c100956691b9cefce018d91f81e73ddf7438b94d77`
 
+### Requirement: On-demand /boot
+The shared build SHALL mask `boot.automount` with a symlink to `/dev/null` at `/usr/lib/systemd/system/boot.automount` before it adds any level's files, so that the automount that systemd makes by itself for a `/boot` without an fstab line never unmounts an idle `/boot` while a boot check runs or an update waits for the reboot. A file that a `rootfs/` holds at that path SHALL replace the symlink. The unit report SHALL have no line for this mask.
+
+#### Scenario: On-demand /boot is masked in the shared image
+- **WHEN** no `rootfs/` of image `web` holds a file for `boot.automount`
+- **THEN** in the shared image `systemctl is-enabled boot.automount` prints `masked`, and stead prints no line for `boot.automount`
+
+#### Scenario: Layer with its own boot.automount
+- **WHEN** layer `base` holds `rootfs/usr/lib/systemd/system/boot.automount` as a unit file with an `[Install]` section
+- **THEN** the shared image holds the unit file of the layer, and stead prints `web: boot.automount on: rootfs/ unit with [Install]`
+
 ### Requirement: Levels and fragments
-After the packages the shared image SHALL hold stead's host files, and then each level in build order: the plugins that ship, by name, then the layers in import order, then the image. For each level the build SHALL add the level's files and then run its fragment as written. The build SHALL switch no unit and run no check before the last level.
+After the packages the shared image SHALL hold stead's host files, and then each level in build order: the plugins that ship, by name, then the layers in import order, then the image. For each level the build SHALL add the level's files and then run its fragment as written. The build SHALL enable or disable no unit and run no check before the last level.
 
 #### Scenario: Fragment after its level's files
 - **WHEN** image `web` lists plugin `ntfy`, which has no files, and imports layer `base`, which holds `rootfs/etc/motd` and a `Containerfile` with `RUN dnf -y install htop`, and `images/web/Containerfile` holds `RUN useradd -r app`
-- **THEN** the shared build adds the host files, then `/etc/motd`, runs `RUN dnf -y install htop`, adds the files of image `web` and runs `RUN useradd -r app`, before it switches a unit or runs a check
+- **THEN** the shared build adds the host files, then `/etc/motd`, runs `RUN dnf -y install htop`, adds the files of image `web` and runs `RUN useradd -r app`, before it enables or disables a unit or runs a check
 
 ### Requirement: Files that stead adds
 Every file that stead adds to an image SHALL be owned by root. A folder that the image already holds SHALL keep its mode and owner when stead adds a file below it, and a folder that is new SHALL get mode 755 and root. A host image SHALL add only the host's files to the shared image.
@@ -167,11 +178,15 @@ The shared build SHALL fail when `systemd-analyze verify` prints anything for on
 - **THEN** the build of `db1` fails and prints that line
 
 ### Requirement: Drop-in without a unit file
-A unit that a drop-in folder extends SHALL be verified only when `systemctl list-unit-files` finds a unit file for it in the image, because `systemd-analyze verify` does not find a unit that a generator makes at boot, such as an app's service.
+A unit that a drop-in folder extends SHALL be verified only when the image holds a unit file for it, because `systemd-analyze verify` does not find a unit that a generator makes at boot, such as an app's service. It SHALL NOT be verified when it is masked in the image, whoever masked it, because `systemd-analyze verify` fails on a masked unit and the drop-in has no effect.
 
 #### Scenario: Drop-in for a unit that a generator makes
 - **WHEN** image `web` holds `rootfs/etc/systemd/system/y.service.d/limits.conf` and `rootfs/etc/systemd/system/sshd.service.d/limits.conf`, and the image holds a unit file for `sshd.service` and none for `y.service`, the service of app `y`
 - **THEN** the shared build verifies `sshd.service` and not `y.service`, and passes
+
+#### Scenario: Drop-in for a unit that the image masks
+- **WHEN** layer `base` holds `rootfs/usr/lib/systemd/system/boot.automount.d/50.conf` and `rootfs/usr/lib/systemd/system/sshd.service.d/limits.conf`, and no `rootfs/` holds a file for `boot.automount` itself
+- **THEN** the shared build verifies `sshd.service` and not `boot.automount`, and passes
 
 ### Requirement: Files under /var
 A build SHALL fail when a `rootfs/` file is under `/var` in the image, because bootc fills `/var` only when it installs a host, so the file would never change again. The build SHALL resolve only the folder of the file. So a symlink that points into `/var` passes, and a file below a folder that is a symlink into `/var`, such as `/root`, fails.

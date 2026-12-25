@@ -185,6 +185,10 @@ vm $h systemctl reboot || true
 rebooted $h "$boot" 180 || fail "the system on the ext4 disk does not come up"
 green $h
 [ "$(vm $h stat -f -c %T /boot)" = ext2/ext3 ] || fail "/boot is not on the ext4 disk"
+state=$(vm $h systemctl show -P LoadState boot.automount)
+[ "$state" = masked ] || fail "boot.automount is $state on the ext4 disk, not masked"
+mounts=$(vm $h 'grep " /boot " /proc/self/mountinfo')
+[[ $mounts != *autofs* ]] || fail "/boot is an automount on the ext4 disk: $mounts"
 gives_up ext4
 # Only before the update, because after it the second boot entry is the old
 # image, and a host that keeps the counter comes back too.

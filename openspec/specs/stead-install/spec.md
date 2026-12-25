@@ -31,7 +31,7 @@ Before it removes tags or builds, `stead install <host>` SHALL refuse the host w
 - **THEN** stead builds and pushes `web1` and prints the steps
 
 ### Requirement: Printed install steps
-After the push, stead SHALL print numbered steps to run as root on the machine: `podman login --authfile /etc/ostree/auth.json <registry>` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of the machine's SSH host key into the new system; one reboot; the checks after it. It SHALL print no private key.
+After the push, stead SHALL print numbered steps to run as root on the machine: `podman login` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops when `/boot` is an on-demand mount or a FAT partition, and unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of that host key into the new system; one reboot; the checks after it. It SHALL print no private key.
 
 #### Scenario: Install steps for a private registry
 - **WHEN** `images/db/image.yml` has `address: registry.example.com/stead/db` and does not set `public: true`, and the user runs `stead install db1`
@@ -44,3 +44,7 @@ After the push, stead SHALL print numbered steps to run as root on the machine: 
 #### Scenario: Install on a machine with another SSH host key
 - **WHEN** `hosts/db1/host.yml` has `ssh_host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F root@db1`, and the machine's `/etc/ssh/ssh_host_ed25519_key.pub` holds another key
 - **THEN** the install step that `stead install db1` prints runs no `bootc install`, prints `stopped: this machine's SSH host key is not ssh_host_key in hosts/db1/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again` and fails
+
+#### Scenario: Install on a machine with an on-demand or FAT /boot
+- **WHEN** the machine's `/proc/self/mounts` holds the line `/dev/vda1 /boot vfat rw,relatime 0 0`, and its SSH host key is the `ssh_host_key` of `db1`
+- **THEN** the install step that `stead install db1` prints runs no `bootc install`, prints `stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again` and fails

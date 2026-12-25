@@ -324,9 +324,11 @@ db1 sha256:679dd2598e38ade200b3e7714cc1da4cdccd98a273607dd744917a3a872ef034
 Run these steps as root on the machine that becomes db1:
 1. Log in to the registry. podman asks for the username and the password. bootc reads the login from this file for the app images:
     podman login --authfile /etc/ostree/auth.json registry.example.com
-2. Install registry.example.com/stead/db:db1 over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops unless this machine's SSH host key is ssh_host_key and /root/.ssh/authorized_keys holds a key without command=:
+2. Install registry.example.com/stead/db:db1 over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops when /boot is an on-demand mount or a FAT partition, and unless this machine's SSH host key is ssh_host_key and /root/.ssh/authorized_keys holds a key without command=:
     if ! grep -qF 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F' /etc/ssh/ssh_host_ed25519_key.pub; then
       echo "stopped: this machine's SSH host key is not ssh_host_key in hosts/db1/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again"; false
+    elif grep -Eq ' /boot (autofs|vfat) ' /proc/self/mounts; then
+      echo "stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again"; false
     elif grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then
       podman run --rm --authfile /etc/ostree/auth.json --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/db:db1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/db:db1
     else
@@ -336,8 +338,7 @@ Run these steps as root on the machine that becomes db1:
     o=$(grep -l '[:/]registry\.example\.com/stead/db:db1$' /ostree/deploy/default/deploy/*.origin) && install -m 600 /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub "${o%.origin}/etc/ssh/"
 4. Remove the registry login from the old system, then reboot:
     rm -f /etc/ostree/auth.json && reboot
-5. After the reboot, log in as root@db1.example.com. Check that /boot is not an automount: the line this prints must not hold autofs. If it does, the host drops every update silently and needs a fix by hand:
-    grep " /boot " /proc/self/mountinfo
+5. After the reboot, log in as root@db1.example.com.
 If bootloader-update.service failed, because the disk has an EFI partition the host does not boot from, mask it:
     systemctl mask bootloader-update.service
 `
@@ -350,8 +351,10 @@ open: localhost/stead/open:shared sha256:000000000000000000000000000000000000000
 open1: registry.example.com/stead/open:open1 sha256:0000000000000000000000000000000000000000000000000000000000000002
 open1 sha256:5de67e39772246fb568414bb2bb110c8d750a92e5926d701353893401d5d1f09
 Run these steps as root on the machine that becomes open1:
-1. Install registry.example.com/stead/open:open1 over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops unless /root/.ssh/authorized_keys holds a key without command=:
-    if grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then
+1. Install registry.example.com/stead/open:open1 over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops when /boot is an on-demand mount or a FAT partition, and unless /root/.ssh/authorized_keys holds a key without command=:
+    if grep -Eq ' /boot (autofs|vfat) ' /proc/self/mounts; then
+      echo "stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again"; false
+    elif grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then
       podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/open:open1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/open:open1
     else
       echo "stopped: copy the keys of the user you log in as, then run this step again: install -D -m 600 ~<user>/.ssh/authorized_keys /root/.ssh/authorized_keys"; false
@@ -360,13 +363,54 @@ Run these steps as root on the machine that becomes open1:
     o=$(grep -l '[:/]registry\.example\.com/stead/open:open1$' /ostree/deploy/default/deploy/*.origin) && install -m 600 /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub "${o%.origin}/etc/ssh/"
 3. Reboot:
     reboot
-4. After the reboot, log in as root@open1.example.com. Check that /boot is not an automount: the line this prints must not hold autofs. If it does, the host drops every update silently and needs a fix by hand:
-    grep " /boot " /proc/self/mountinfo
+4. After the reboot, log in as root@open1.example.com.
 If bootloader-update.service failed, because the disk has an EFI partition the host does not boot from, mask it:
     systemctl mask bootloader-update.service
 `
 
+func runInstallStep(t *testing.T, stdout []string, hostKey, rootKey, mounts string) (string, error) {
+	t.Helper()
+	_, rest, _ := strings.Cut(strings.Join(stdout, "\n"), ". Install ")
+	var step []string
+	for _, l := range strings.Split(rest, "\n")[1:] {
+		s, ok := strings.CutPrefix(l, "    ")
+		if !ok {
+			break
+		}
+		step = append(step, s)
+	}
+	s := strings.Join(step, "\n")
+	// Otherwise the step would read the mounts of the machine that runs the test.
+	if !strings.Contains(s, "/proc/self/mounts") {
+		t.Errorf("the install step does not read /proc/self/mounts:\n%s", s)
+	}
+	m := t.TempDir()
+	write("ssh_host_ed25519_key.pub", hostKey+" root@db1\n")(t, m)
+	write("authorized_keys", rootKey+"\n")(t, m)
+	write("mounts", mounts)(t, m)
+	write("podman", "#!/bin/sh\necho podman ran\n")(t, m)
+	if err := os.Chmod(filepath.Join(m, "podman"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", strings.NewReplacer("/etc/ssh/ssh_host_ed25519_key.pub", m+"/ssh_host_ed25519_key.pub",
+		" /root/.ssh/authorized_keys", " "+m+"/authorized_keys", "/proc/self/mounts", m+"/mounts").Replace(s))
+	cmd.Env = append(os.Environ(), "PATH="+m+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
 func TestInstall(t *testing.T) {
+	const db1Key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F"
+	const otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu/XRV//HL7LRji1wEWTgC8uDU0xhYe7N7IjEX"
+	const ext4Boot = "/dev/vda3 / ext4 rw,relatime 0 0\n" +
+		"systemd-1 /proc/sys/fs/binfmt_misc autofs rw,relatime,fd=37 0 0\n" +
+		"/dev/vda2 /boot ext4 rw,relatime 0 0\n" +
+		"/dev/vda1 /boot/efi vfat rw,relatime 0 0\n"
+	const fatBoot = "/dev/vda3 / ext4 rw,relatime 0 0\n/dev/vda1 /boot vfat rw,relatime 0 0\n"
+	addOpen1 := func(t *testing.T, dir string) {
+		write("images/open/image.yml", "address: registry.example.com/stead/open\nfedora: 44\npublic: true\n")(t, dir)
+		write("hosts/open1/host.yml", "image: open\nhostname: open1.example.com\n")(t, dir)
+	}
 	release := replace("stead.yml", "version: 0.1.0", "version: 9.9.9")
 	has := func(lines []string, s string) bool {
 		return slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, s) })
@@ -405,9 +449,7 @@ func TestInstall(t *testing.T) {
 
 	t.Run("whole output", func(t *testing.T) {
 		for host, want := range map[string]string{"db1": installPrivate, "open1": installPublic} {
-			b := pushSetup(t, "", release,
-				write("images/open/image.yml", "address: registry.example.com/stead/open\nfedora: 44\npublic: true\n"),
-				write("hosts/open1/host.yml", "image: open\nhostname: open1.example.com\n"))
+			b := pushSetup(t, "", release, addOpen1)
 			r := runStead(t, relBin, b, []string{"install", host}, nil)
 			if got := strings.Join(r.stdout, "\n"); r.code != 0 || got != want {
 				t.Errorf("exit %d, stdout:\n%s\nwant exit 0 and:\n%s", r.code, got, want)
@@ -456,41 +498,37 @@ func TestInstall(t *testing.T) {
 	})
 
 	t.Run("Install on a machine with another SSH host key", func(t *testing.T) {
-		const db1Key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwntfzq/fuebz6OYBwyjFlkfQV6xYyz6dd2Zpu4on0F"
-		const otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOF85hyu/XRV//HL7LRji1wEWTgC8uDU0xhYe7N7IjEX"
 		b := pushSetup(t, "", release, replace("hosts/db1/host.yml", db1Key, db1Key+" root@db1"))
 		r := runStead(t, relBin, b, []string{"install", "db1"}, nil)
-		var step []string
-		on := false
-		for _, l := range r.stdout {
-			if strings.HasPrefix(l, "2. ") || strings.HasPrefix(l, "3. ") {
-				on = strings.HasPrefix(l, "2. ")
-			} else if s, ok := strings.CutPrefix(l, "    "); ok && on {
-				step = append(step, s)
-			}
-		}
-		// Runs the printed step 2 under bash, with the machine's files and podman in a temp dir.
-		runStep := func(hostKey string) (string, error) {
-			m := t.TempDir()
-			write("ssh_host_ed25519_key.pub", hostKey+" root@db1\n")(t, m)
-			write("authorized_keys", otherKey+" admin\n")(t, m)
-			write("podman", "#!/bin/sh\necho podman ran\n")(t, m)
-			if err := os.Chmod(filepath.Join(m, "podman"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			s := strings.NewReplacer("/etc/ssh/ssh_host_ed25519_key.pub", m+"/ssh_host_ed25519_key.pub",
-				" /root/.ssh/authorized_keys", " "+m+"/authorized_keys").Replace(strings.Join(step, "\n"))
-			cmd := exec.Command("bash", "-c", s)
-			cmd.Env = append(os.Environ(), "PATH="+m+":"+os.Getenv("PATH"))
-			out, err := cmd.CombinedOutput()
-			return string(out), err
-		}
-		if out, err := runStep(db1Key); r.code != 0 || err != nil || out != "podman ran\n" {
-			t.Errorf("exit %d; step 2 on the machine whose key is ssh_host_key: %v, output %q; want podman run\n%s", r.code, err, out, strings.Join(step, "\n"))
+		if out, err := runInstallStep(t, r.stdout, db1Key, otherKey, ext4Boot); r.code != 0 || err != nil || out != "podman ran\n" {
+			t.Errorf("exit %d; the step on the machine whose key is ssh_host_key: %v, output %q; want podman run\n%s", r.code, err, out, strings.Join(r.stdout, "\n"))
 		}
 		want := "stopped: this machine's SSH host key is not ssh_host_key in hosts/db1/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again\n"
-		if out, err := runStep(otherKey); err == nil || out != want {
-			t.Errorf("step 2 on a machine with another key: %v, output %q; want a failure and %q", err, out, want)
+		// The FAT /boot shows that the key is checked first.
+		if out, err := runInstallStep(t, r.stdout, otherKey, otherKey, fatBoot); err == nil || out != want {
+			t.Errorf("the step on a machine with another key: %v, output %q; want a failure and %q", err, out, want)
+		}
+	})
+
+	t.Run("Install on a machine with an on-demand or FAT /boot", func(t *testing.T) {
+		const onDemandBoot = "/dev/vda3 / ext4 rw,relatime 0 0\n" +
+			"systemd-1 /boot autofs rw,relatime,fd=45 0 0\n" +
+			"/dev/vda2 /boot ext4 rw,relatime 0 0\n"
+		const want = "stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again\n"
+		b := pushSetup(t, "", release, addOpen1)
+		for _, host := range []string{"db1", "open1"} {
+			r := runStead(t, relBin, b, []string{"install", host}, nil)
+			if out, err := runInstallStep(t, r.stdout, db1Key, otherKey, ext4Boot); r.code != 0 || err != nil || out != "podman ran\n" {
+				t.Errorf("%s: exit %d; the step with ext4 on /boot: %v, output %q; want podman run", host, r.code, err, out)
+			}
+			for _, mounts := range []string{onDemandBoot, fatBoot} {
+				// Without a key for root, the message shows that /boot is checked before root's keys.
+				for _, rootKey := range []string{otherKey, ""} {
+					if out, err := runInstallStep(t, r.stdout, db1Key, rootKey, mounts); err == nil || out != want {
+						t.Errorf("%s: the step with root key %q and the mounts\n%s: %v, output %q; want a failure and %q", host, rootKey, mounts, err, out, want)
+					}
+				}
+			}
 		}
 	})
 }

@@ -163,7 +163,7 @@ func (c context) reports(u hostfiles.Unit) bool { return slices.Contains(c.units
 func run(t *testing.T, script string, real bool, fakes map[string]string) (log []string, out string, code int) {
 	t.Helper()
 	bin, logFile := t.TempDir(), filepath.Join(t.TempDir(), "log")
-	for _, name := range []string{"dnf", "uname", "curl", "sha256sum", "chmod", "rm", "systemctl", "semanage", "quadlet", "systemd-analyze", "bootc", "rpm", "nginx"} {
+	for _, name := range []string{"dnf", "uname", "curl", "sha256sum", "chmod", "rm", "ln", "systemctl", "semanage", "quadlet", "systemd-analyze", "bootc", "rpm", "nginx"} {
 		body := "#!/bin/sh\necho \"" + name + " $*\" >>\"$LOG\"\n" + fakes[name] + "\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -718,6 +718,66 @@ func TestSharedChecks(t *testing.T) {
 		}
 		if got := called(t, log, "systemd-analyze"); code != 0 || !slices.Equal(got, want) {
 			t.Errorf("exit %d, systemd-analyze %q\nwant a pass and %q\n%s", code, got, want, out)
+		}
+	})
+}
+
+func TestBootAutomount(t *testing.T) {
+	const unit = "boot.automount"
+	reported := func(c context) (out []hostfiles.Unit) {
+		for _, u := range c.units {
+			if u.Name == unit {
+				out = append(out, u)
+			}
+		}
+		return out
+	}
+
+	t.Run("On-demand /boot is masked in the shared image", func(t *testing.T) {
+		c := shared(t, "web", clean)
+		log, out, code := run(t, c.script(t, 0), false, map[string]string{"uname": "echo x86_64"})
+		if want := []string{"-sf", "/dev/null", unitDir + unit}; code != 0 || !slices.Equal(called(t, log, "ln"), want) {
+			t.Errorf("exit %d, want a pass that runs ln %q; the step ran:\n%s\n%s", code, want, strings.Join(log, "\n"), out)
+		}
+		if got := reported(c); got != nil {
+			t.Errorf("the report holds %+v, want no line for %s", got, unit)
+		}
+	})
+
+	t.Run("Layer with its own boot.automount", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			mut  mutation
+			want []hostfiles.Unit
+		}{
+			{"a mask", link(baseUnit+unit, "/dev/null"), []hostfiles.Unit{{Name: unit, Reason: "masked in layer base rootfs/"}}},
+			{"a real unit", write(baseUnit+unit, "[Automount]\nWhere=/boot\n\n[Install]\nWantedBy=local-fs.target\n"),
+				[]hostfiles.Unit{{Name: unit, On: true, Reason: "rootfs/ unit with [Install]"}}},
+		} {
+			c := shared(t, "web", clean, tt.mut)
+			mask, level := strings.Index(c.file, unitDir+unit), strings.Index(c.file, "\nADD level-0.tar /\n")
+			if mask < 0 || level < mask {
+				t.Errorf("%s: the build does not mask %s before it adds layer base:\n%s", tt.name, unit, c.file)
+			}
+			if got := names(entries(t, filepath.Join(c.dir, "level-0.tar"))); !slices.Contains(got, unitDir[1:]+unit) {
+				t.Errorf("%s: level-0.tar holds %q, want layer base's %s", tt.name, got, unit)
+			}
+			if got := reported(c); !slices.Equal(got, tt.want) {
+				t.Errorf("%s: the report holds %+v, want %+v", tt.name, got, tt.want)
+			}
+		}
+	})
+
+	t.Run("Drop-in for a unit that the image masks", func(t *testing.T) {
+		c := shared(t, "web", clean,
+			write(baseUnit+unit+".d/50.conf", "[Automount]\nTimeoutIdleSec=0\n"),
+			write(baseUnit+"sshd.service.d/limits.conf", "[Service]\nLimitNOFILE=4096\n"))
+		log, out, code := run(t, c.script(t, -2), true, map[string]string{
+			"systemctl": `case "$*" in list-unit-files*) ;; "is-enabled ` + unit + `") echo masked; exit 1 ;; is-enabled*) echo disabled; exit 1 ;; *) exit 2 ;; esac`,
+		})
+		got := called(t, log, "systemd-analyze")
+		if code != 0 || slices.Contains(got, unitDir+unit) || !slices.Contains(got, unitDir+"sshd.service") {
+			t.Errorf("exit %d, verified %q; want a pass with sshd.service and without %s\n%s", code, got, unit, out)
 		}
 	})
 }

@@ -239,16 +239,18 @@ func installSteps(r *repo.Repo, host string) []installStep {
 		reboot = installStep{"Remove the registry login from the old system, then reboot:", "rm -f /etc/ostree/auth.json && reboot"}
 	}
 	// The secrets are encrypted to ssh_host_key and step 3 keeps this machine's key, so another key boots a host that cannot read its secrets.
-	stops, check := "So it stops unless /root/.ssh/authorized_keys holds a key without command=:", "if"
+	unless, check := "", "if"
 	if h.SSHHostKey != "" {
-		stops = "So it stops unless this machine's SSH host key is ssh_host_key and /root/.ssh/authorized_keys holds a key without command=:"
+		unless = "this machine's SSH host key is ssh_host_key and "
 		check = "if ! grep -qF '" + h.SSHHostKey + "' /etc/ssh/ssh_host_ed25519_key.pub; then\n" +
 			"  echo \"stopped: this machine's SSH host key is not ssh_host_key in hosts/" + host + "/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again\"; false\n" +
 			"elif"
 	}
 	return append(steps,
-		installStep{"Install " + ref + " over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. " + stops,
-			check + " grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then\n" +
+		installStep{"Install " + ref + " over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops when /boot is an on-demand mount or a FAT partition, and unless " + unless + "/root/.ssh/authorized_keys holds a key without command=:",
+			check + " grep -Eq ' /boot (autofs|vfat) ' /proc/self/mounts; then\n" +
+				"  echo \"stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again\"; false\n" +
+				"elif grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then\n" +
 				"  podman run --rm" + authfile + " --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target " + ref +
 				" bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref " + ref + "\n" +
 				"else\n" +
@@ -257,8 +259,7 @@ func installSteps(r *repo.Repo, host string) []installStep {
 		installStep{"Copy this system's SSH host key into the new system, so that the host keeps the key that ssh_host_key holds:",
 			"o=$(grep -l '[:/]" + strings.ReplaceAll(ref, ".", `\.`) + "$' /ostree/deploy/default/deploy/*.origin) && install -m 600 /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub \"${o%.origin}/etc/ssh/\""},
 		reboot,
-		installStep{text: "After the reboot, log in as root@" + h.Hostname + ". Check that /boot is not an automount: the line this prints must not hold autofs. If it does, the host drops every update silently and needs a fix by hand:\n" +
-			"    grep \" /boot \" /proc/self/mountinfo\n" +
+		installStep{text: "After the reboot, log in as root@" + h.Hostname + ".\n" +
 			"If bootloader-update.service failed, because the disk has an EFI partition the host does not boot from, mask it:\n" +
 			"    systemctl mask bootloader-update.service"})
 }

@@ -394,19 +394,19 @@ func TestBootCounter(t *testing.T) {
 func TestLeftoverCounter(t *testing.T) {
 	unset := []string{"grub2-editenv /boot/grub2/grubenv unset boot_counter"}
 	for _, tc := range []struct {
-		name, grubenv string
-		want          []string
+		name, result, grubenv string
+		want                  []string
 	}{
-		{"Counter is removed after greenboot gave up", "boot_success=0\nboot_counter=0\n", unset},
-		{"at -1", "boot_success=0\nboot_counter=-1\n", unset},
-		{"at 1", "boot_success=0\nboot_counter=1\n", nil},
-		{"without a counter", "boot_success=0\n", nil},
-		{"Counter stays after a failed rollback", "boot_counter=0\ngreenboot_next_deployment_id=sha256:6429bcd6\n", nil},
+		{"Counter is removed after greenboot gave up", "exit-code", "boot_success=0\nboot_counter=0\n", unset},
+		{"at -1", "signal", "boot_success=0\nboot_counter=-1\n", unset},
+		{"at 1", "exit-code", "boot_success=0\nboot_counter=1\n", nil},
+		{"without a counter", "exit-code", "boot_success=0\n", nil},
+		{"Counter stays after a failed rollback", "exit-code", "boot_counter=0\ngreenboot_next_deployment_id=sha256:6429bcd6\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHost(t, Settings{})
 			h.bootTools("ext2/ext3", tc.grubenv, false)
-			if code := h.run(leftover, "SERVICE_RESULT=exit-code"); code != 0 {
+			if code := h.run(leftover, "SERVICE_RESULT="+tc.result); code != 0 {
 				t.Errorf("clear-boot-counter exits %d, want 0", code)
 			}
 			if _, writes := h.bootCalls(); !slices.Equal(writes, tc.want) {

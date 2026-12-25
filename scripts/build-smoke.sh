@@ -61,6 +61,8 @@ echo "ignored" >"$repo/images/app/rootfs/etc/local.conf"
 echo "RUN mkdir -m 0700 /usr/share/private" >"$repo/layers/base/Containerfile"
 echo "Smoke." >"$repo/layers/base/rootfs/etc/motd"
 ln -s /dev/null "$repo/layers/base/rootfs/$units/smoke-masked.service"
+mkdir "$repo/layers/base/rootfs/$units/boot.automount.d"
+printf '[Automount]\nTimeoutIdleSec=0\n' >"$repo/layers/base/rootfs/$units/boot.automount.d/50-smoke.conf"
 ln -s /var/lib/smoke "$repo/layers/base/rootfs/etc/smoke-link"
 printf '[Service]\nExecStart=/usr/bin/true\n\n[Install]\nWantedBy=multi-user.target\n' >"$repo/layers/base/rootfs/$units/smoke-replaced.service"
 ln -s /dev/null "$repo/images/app/rootfs/$units/smoke-replaced.service"
@@ -132,6 +134,7 @@ for unit in stead-secrets.service greenboot-healthcheck.service; do
 	[ "$(enabled "$shared" $unit)" = enabled ] || fail "$unit is not enabled"
 done
 [ "$(enabled "$shared" bootc-fetch-apply-updates.timer)" = disabled ] || fail "bootc-fetch-apply-updates.timer is not disabled"
+[ "$(enabled "$shared" boot.automount)" = masked ] || fail "boot.automount is not masked"
 [ "$(enabled "$one" hello.service)" = enabled ] || fail "host one's hello.service is not enabled"
 for unit in smoke-replaced.service smoke-etc-masked.service; do
 	[ "$(enabled "$shared" $unit)" = masked ] || fail "$unit is not masked"
@@ -200,6 +203,11 @@ mkdir -p "$repo/hosts/two/rootfs/root"
 echo "note" >"$repo/hosts/two/rootfs/root/note"
 # Podman 5.7 fails at ADD before stead's own check. grep -F takes each line as a pattern, so either message passes.
 fails "a host file under /root" "stead: /root/note is under /var"$'\n'"open /root/note: no such file or directory"
+
+# podman.service is disabled, for which systemctl is-enabled exits 1 as for a masked unit.
+mkdir -p "$repo/images/app/rootfs/etc/systemd/system/podman.service.d"
+printf '[Service]\nBogus=1\n' >"$repo/images/app/rootfs/etc/systemd/system/podman.service.d/bad.conf"
+fails "a drop-in for a disabled unit that systemd-analyze warns about" "Unknown key 'Bogus'"
 
 echo "RUN dnf -y remove greenboot" >>"$repo/layers/base/Containerfile"
 fails "a fragment that removes greenboot" "greenboot-healthcheck.service does not exist"
