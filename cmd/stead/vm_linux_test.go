@@ -585,8 +585,21 @@ esac`)
 
 	t.Run("reader of stderr that pauses", func(t *testing.T) {
 		v := vmSetup(t)
-		// More than the pipe of stderr holds, but little enough that ssh can end.
-		v.hook("web1-test", `case $cmd in *"bootc install"*) for i in {1..1200}; do printf 'L%099d\n' $i; done; touch "$OUT/noise" ;; esac`)
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, _, errno := syscall.Syscall(syscall.SYS_FCNTL, pw.Fd(), syscall.F_GETPIPE_SZ, 0)
+		pr.Close()
+		pw.Close()
+		if errno != 0 {
+			t.Fatal(errno)
+		}
+		// With stead's prefix, more than the pipe of stderr holds, but little enough
+		// that the rest fits in the pipe from ssh and ssh can end. The kernel gives a
+		// user who holds many pipes smaller ones, so no fixed number does both.
+		lines := int(size) / 100
+		v.hook("web1-test", `case $cmd in *"bootc install"*) for i in {1..`+strconv.Itoa(lines)+`}; do printf 'L%099d\n' $i; done; touch "$OUT/noise" ;; esac`)
 		cmd, stderr := v.startVM(bin, "noise", "web1-test", "--", "true")
 		time.Sleep(8 * time.Second) // more than the 5 s that a cancelled command gets
 		b, err := io.ReadAll(stderr)
@@ -594,8 +607,8 @@ esac`)
 			t.Fatal(err)
 		}
 		_ = cmd.Wait()
-		if n := strings.Count(string(b), "web1-test: L0"); cmd.ProcessState.ExitCode() != 0 || n != 1200 {
-			t.Errorf("%s, %d lines of the install step; want exit 0 and 1200 lines\n%s", cmd.ProcessState, n, b[max(0, len(b)-600):])
+		if n := strings.Count(string(b), "web1-test: L0"); cmd.ProcessState.ExitCode() != 0 || n != lines {
+			t.Errorf("%s, %d lines of the install step; want exit 0 and %d lines\n%s", cmd.ProcessState, n, lines, b[max(0, len(b)-600):])
 		}
 		v.nothingLeft("web1-test")
 	})
