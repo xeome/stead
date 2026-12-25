@@ -57,12 +57,17 @@ var packages = []string{
 
 const tmpfs = "--mount=type=tmpfs,target=/tmp --mount=type=tmpfs,target=/run "
 
-// quadlet exits 0 on a warning, and says "Loading source unit file" of every unit
-// and "Loading source drop-in file" of every drop-in.
+// quadlet exits 0 on a warning, so any output fails.
+// Of what systemd says about the services, only a key or section that it ignores fails: an app may
+// need a unit that only a host's rootfs/ brings. verify does not find generated units by name.
 var quadletCheck = []string{
-	`if ! out=$(/usr/libexec/podman/quadlet -dryrun 2>&1 >/dev/null); then printf '%s\n' "$out" >&2; exit 1; fi`,
-	`out=$(printf '%s\n' "$out" | grep -v -e 'Loading source unit file' -e 'Loading source drop-in file' || true)`,
-	`if [ -n "$out" ]; then printf '%s\n' "$out" >&2; exit 1; fi`,
+	"services=$(mktemp -d)",
+	`if ! out=$(/usr/libexec/podman/quadlet -no-kmsg-log "$services" 2>&1) || [ -n "$out" ]; then`,
+	`	printf '%s\n' "$out" >&2; echo 'stead: quadlet failed' >&2; exit 1`,
+	"fi",
+	`if systemd-analyze verify "$services"/*.service 2>&1 | grep -e 'Unknown key' -e 'Unknown section' >&2; then`,
+	"	echo 'stead: systemd ignores these lines of an app, of a drop-in for it or of a unit that it names' >&2; exit 1",
+	"fi",
 }
 
 const shipped = "rootfs/ unit with [Install]"
@@ -165,8 +170,9 @@ func switched(report []hostfiles.Unit, masked map[string]string, level func(mask
 
 // systemd-analyze exits 0 on a warning such as an unknown key, so
 // any output fails. A drop-in target with no unit file in the image is left
-// out, because verify does not find a unit that a generator makes at boot,
-// such as an app's service. A masked unit is left out, because verify fails on it.
+// out, because verify does not find a unit that a generator makes at boot;
+// quadletCheck covers an app's service, in a host build only when the host's
+// rootfs/ holds quadlets. A masked unit is left out, because verify fails on it.
 // is-enabled exits 1 for a disabled unit too, so only what it prints tells a mask.
 // ponytail: a drop-in for a unit type (service.d) or a name prefix (foo-.service.d) is not verified.
 func verifyCheck(files []string, masked map[string]string) []string {

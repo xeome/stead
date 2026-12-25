@@ -17,7 +17,12 @@ import (
 var ErrNoSops = errors.New("sops: not found in PATH")
 
 func Edit(recipients []string, file string) error {
-	return run(recipients, os.Stdout, os.Stderr, "edit", "--input-type", "dotenv", "--output-type", "dotenv", file)
+	err := run(recipients, os.Stdout, os.Stderr, "edit", "--input-type", "dotenv", "--output-type", "dotenv", file)
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 200 { // FileHasNotBeenModified in cmd/sops/codes of sops
+		return nil
+	}
+	return err
 }
 
 func UpdateKeys(recipients []string, file string, out io.Writer) error {

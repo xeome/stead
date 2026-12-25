@@ -11,6 +11,20 @@
 - **WHEN** host `web1-test` has no `secrets/` and the user runs `stead secret edit web1-test site` and writes `KEY=one` in the editor
 - **THEN** `hosts/web1-test/secrets/site.env.sops` is a dotenv sops file encrypted to the host key and the editor keys, and `stead check` exits 0
 
+### Requirement: Edit without a change
+When the editor is closed without a change, `stead secret edit` SHALL exit 0 and leave the file as it was. It SHALL NOT create a file for a new secret then.
+
+#### Scenario: Editor closed without a change
+- **WHEN** the user runs `stead secret edit web1-test site` and closes the editor without a change
+- **THEN** stead exits 0, and `hosts/web1-test/secrets/site.env.sops` keeps every byte
+
+### Requirement: Note on an unused secret
+When `stead secret edit <host> <name>` has created a secret that no app and no active plugin of the host's image lists, and that is not `registry`, it SHALL print `<file>: no app or plugin of <host> uses it yet` and exit 0, because a mistake in the name makes a new file. It SHALL print no note when the host's image fails a format check of `stead check`. A render failure alone, such as a `rootfs/` file at the path of a generated file, does not stop the note.
+
+#### Scenario: New secret that no app lists
+- **WHEN** the user runs `stead secret edit web1-test sit`, writes `KEY=one` in the editor, and no app or plugin lists `sit`
+- **THEN** stead creates the file, prints `hosts/web1-test/secrets/sit.env.sops: no app or plugin of web1-test uses it yet` and exits 0
+
 ### Requirement: Host key and name required
 `stead secret edit` SHALL fail with exit 1, and create nothing, when the host's `host.yml` has no valid `ssh_host_key`, or when `<name>` is not lowercase letters, digits and dashes starting with a letter or digit.
 

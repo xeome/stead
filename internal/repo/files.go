@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io/fs"
 	"maps"
 	"net/netip"
 	"net/url"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -117,8 +119,15 @@ var (
 	secretKeyRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	secretPathRe = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 	volumeRe     = regexp.MustCompile(`^(?:data(?:/[^:]+)?:/[^:]*(?::ro)?|config(?:/[^:]+)?:/[^:]*|/[^:]*:/[^:]*(?::ro)?)$`)
+	memoryUnitRe = regexp.MustCompile(`^(b|[kmgtp](i?b)?)?$`)
+	hostnameRe   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+	neverRe      = regexp.MustCompile(`(?m)^\s*Next elapse:\s*never\s*$`)
 	userRe       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]*)?$`)
 	tmpfsRe      = regexp.MustCompile(`^/[^\s\v\pZ\pC:\\]*(:[^\s\v\pZ\pC:\\]+)?$`)
+	// A host's folder name becomes an image tag, and an image's a part of an image name:
+	// tag and path-component in https://github.com/distribution/reference/blob/main/regexp.go.
+	hostDirRe  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	imageDirRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
 	// The names in capabilities(7).
 	capRe = regexp.MustCompile(`^(ALL|(CAP_)?(AUDIT_CONTROL|AUDIT_READ|AUDIT_WRITE|BLOCK_SUSPEND|BPF|CHECKPOINT_RESTORE|CHOWN|` +
 		`DAC_OVERRIDE|DAC_READ_SEARCH|FOWNER|FSETID|IPC_LOCK|IPC_OWNER|KILL|LEASE|LINUX_IMMUTABLE|MAC_ADMIN|MAC_OVERRIDE|MKNOD|` +
@@ -127,6 +136,10 @@ var (
 )
 
 func ValidName(s string) bool { return nameRe.MatchString(s) }
+
+func plainPath(p string) bool {
+	return secretPathRe.MatchString(p) && !slices.ContainsFunc(strings.Split(p, "/"), func(s string) bool { return s == "." || s == ".." })
+}
 
 func FileSecret(entry string) (file, key, target string, ok bool) {
 	file, rest, ok := strings.Cut(entry, "/")
@@ -210,8 +223,8 @@ func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {
 	if host, _, _ := strings.Cut(img.Address, "/"); img.Address != "" && (!addressRe.MatchString(img.Address) || !RegistryHost(host)) {
 		c.fail(rel, keyLine(m, "address"), "address: not registry/path: %s", img.Address)
 	}
-	if img.DataRoot != "" && !path.IsAbs(img.DataRoot) {
-		c.fail(rel, keyLine(m, "data_root"), "data_root: not an absolute path: %s", img.DataRoot)
+	if img.DataRoot != "" && !plainPath(img.DataRoot) {
+		c.fail(rel, keyLine(m, "data_root"), "data_root: bad path %s, want an absolute path of letters, digits, ., _ and -, with no . or .. segment and no / at the end", img.DataRoot)
 	}
 	if img.Subnet != "" {
 		if p, err := netip.ParsePrefix(img.Subnet); err != nil || p != p.Masked() {
@@ -230,8 +243,13 @@ func (c *checker) imageFile(rel string, img *imageFile) *yaml.Node {
 
 func badCalendar(v string) string {
 	// -- keeps a value such as -h from being read as an option.
-	out, err := exec.Command("systemd-analyze", "calendar", "--", v).CombinedOutput()
-	if err == nil {
+	cmd := exec.Command("systemd-analyze", "calendar", "--", v)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "SYSTEMD_COLORS=0")
+	out, err := cmd.CombinedOutput()
+	switch {
+	case err == nil && neverRe.Match(out):
+		return v + " never comes again, so the hosts would never update"
+	case err == nil:
 		return ""
 	}
 	if first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n"); first != "" {
@@ -249,6 +267,9 @@ func (c *checker) hostFile(rel string, images map[string]bool, secrets bool) hos
 	c.require(rel, m, 1, "image", "hostname")
 	if h.Image != "" && !images[h.Image] {
 		c.fail(rel, keyLine(m, "image"), "image: no image named %s", h.Image)
+	}
+	if has(m, "hostname") && written(m, "hostname", h.Hostname) && (len(h.Hostname) > 64 || !hostnameRe.MatchString(h.Hostname)) {
+		c.fail(rel, keyLine(m, "hostname"), "hostname: want labels of letters, digits and dashes, joined by dots, with no dash at either end of a label and at most 64 characters in all, not %q", h.Hostname)
 	}
 	if secrets && !has(m, "ssh_host_key") {
 		c.fail(rel, 1, "ssh_host_key: required, because the host has secrets/")
@@ -434,6 +455,31 @@ func badWord(command string) string {
 	return ""
 }
 
+// memoryBytes reads a size as podman does (parseSize of github.com/docker/go-units), after
+// quadlet cut white space and quotes off its ends. quadlet passes no limit for an empty one.
+func memoryBytes(v string) (bytes float64, ok bool) {
+	v = strings.Trim(strings.TrimSpace(v), `"`)
+	if v == "" {
+		return 0, true
+	}
+	unit := strings.LastIndexAny(v, "0123456789. ") + 1
+	bytes, err := strconv.ParseFloat(strings.TrimSuffix(v[:unit], " "), 64)
+	suffix := strings.ToLower(v[unit:])
+	if err != nil || bytes < 0 || !memoryUnitRe.MatchString(suffix) {
+		return 0, false
+	}
+	if suffix != "" {
+		bytes *= map[byte]float64{'b': 1, 'k': 1 << 10, 'm': 1 << 20, 'g': 1 << 30, 't': 1 << 40, 'p': 1 << 50}[suffix[0]]
+	}
+	return bytes, true
+}
+
+// ParseUint alone reports a name such as 70000a as out of range too.
+func overLastID(id string) bool {
+	_, err := strconv.ParseUint(id, 10, 16)
+	return errors.Is(err, strconv.ErrRange) && strings.Trim(id, "0123456789") == ""
+}
+
 // writtenEntries returns the entries that the decoder kept of the list k, each at
 // its index in the decoded list. The decoder skips a null entry without an error.
 func (c *checker) writtenEntries(rel string, m *yaml.Node, k string) *yaml.Node {
@@ -467,8 +513,15 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 			c.fail(rel, keyLine(m, "command"), "command: %s", msg)
 		}
 	}
+	if bytes, ok := memoryBytes(a.Memory); !ok {
+		c.fail(rel, keyLine(m, "memory"), "memory: want a size such as 256M, not %q", a.Memory)
+	} else if bytes >= 1 && bytes < 1<<20 {
+		c.fail(rel, keyLine(m, "memory"), "memory: %q is under 1 MiB; a number without a unit is in bytes, so write 256M for 256 MiB", a.Memory)
+	}
 	if written(m, "user", a.User) && !userRe.MatchString(a.User) {
 		c.fail(rel, keyLine(m, "user"), "user: want a name or number, with an optional :group, not %q", a.User)
+	} else if !a.HostRoot && slices.ContainsFunc(strings.Split(a.User, ":"), overLastID) {
+		c.fail(rel, keyLine(m, "user"), "user: want a number of at most 65535, because podman gives a container at most 65536 IDs, not %q", a.User)
 	}
 	caps := c.writtenEntries(rel, m, "cap_add")
 	for i, v := range a.CapAdd {
@@ -521,7 +574,7 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 			c.fail(rel, line, "secrets: bad secret %s, want <name> or <file>/<KEY>:<path>", v)
 		case !secretKeyRe.MatchString(key):
 			c.fail(rel, line, "secrets: %s: bad KEY %s, want letters, digits and _, not starting with a digit", v, key)
-		case !secretPathRe.MatchString(target) || slices.ContainsFunc(strings.Split(target, "/"), func(s string) bool { return s == "." || s == ".." }):
+		case !plainPath(target):
 			c.fail(rel, line, "secrets: %s: bad path %s, want an absolute path of letters, digits, ., _ and -, with no . or .. segment", v, target)
 		case targets[target] != "":
 			c.fail(rel, line, "secrets: %s: %s is also the target of %s", v, target, targets[target])
@@ -529,6 +582,12 @@ func (c *checker) container(rel string, m *yaml.Node, app *App, a Container) {
 			c.fail(rel, line, "secrets: %s: the podman secret name stead-%s_%s is over 253 characters", v, file, key)
 		default:
 			targets[target] = v
+		}
+	}
+	for i, v := range a.Tmpfs {
+		p, _, _ := strings.Cut(v, ":")
+		if p = path.Clean(p); targets[p] != "" {
+			c.fail(rel, lineOf(at(tmpfs, i), 1), "tmpfs: %s is also the target of %s", p, targets[p])
 		}
 	}
 	// Podman reads an env file line by line.

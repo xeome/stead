@@ -162,7 +162,7 @@ func (c context) reports(u hostfiles.Unit) bool { return slices.Contains(c.units
 
 func run(t *testing.T, script string, real bool, fakes map[string]string) (log []string, out string, code int) {
 	t.Helper()
-	bin, logFile := t.TempDir(), filepath.Join(t.TempDir(), "log")
+	bin, tmp, logFile := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "log")
 	for _, name := range []string{"dnf", "uname", "curl", "sha256sum", "chmod", "rm", "ln", "systemctl", "semanage", "quadlet", "systemd-analyze", "bootc", "rpm", "nginx"} {
 		body := "#!/bin/sh\necho \"" + name + " $*\" >>\"$LOG\"\n" + fakes[name] + "\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
@@ -172,7 +172,7 @@ func run(t *testing.T, script string, real bool, fakes map[string]string) (log [
 	// The one command a step calls by its full path.
 	script = strings.ReplaceAll(script, "/usr/libexec/podman/quadlet", "quadlet")
 	cmd := exec.Command("/bin/sh", "-c", script)
-	cmd.Env = []string{"PATH=" + bin, "LOG=" + logFile}
+	cmd.Env = []string{"PATH=" + bin, "LOG=" + logFile, "TMPDIR=" + tmp}
 	if real {
 		cmd.Env[0] += ":" + os.Getenv("PATH")
 	}
@@ -185,17 +185,24 @@ func run(t *testing.T, script string, real bool, fakes map[string]string) (log [
 	default:
 		t.Fatal(err)
 	}
+	made := regexp.MustCompile(regexp.QuoteMeta(tmp) + `/[^/\s]+`)
 	if l, err := os.ReadFile(logFile); err == nil {
-		log = strings.Split(strings.TrimRight(string(l), "\n"), "\n")
+		log = strings.Split(strings.TrimRight(made.ReplaceAllString(string(l), "/services"), "\n"), "\n")
 	}
-	return log, string(b), code
+	return log, made.ReplaceAllString(string(b), "/services"), code
+}
+
+const verifyServices = "systemd-analyze verify /services/"
+
+func makes(services ...string) string {
+	return `for dir; do :; done; for s in ` + strings.Join(services, " ") + `; do : >"$dir/$s"; done`
 }
 
 func called(t *testing.T, log []string, name string) []string {
 	t.Helper()
 	var found [][]string
 	for _, l := range log {
-		if f := strings.Fields(l); f[0] == name {
+		if f := strings.Fields(l); f[0] == name && !strings.HasPrefix(l, verifyServices) {
 			found = append(found, f[1:])
 		}
 	}
@@ -649,7 +656,11 @@ func TestPluginBuild(t *testing.T) {
 }
 
 func TestSharedChecks(t *testing.T) {
-	const loading = `echo "quadlet-generator[7]: Loading source unit file /usr/share/containers/systemd/y.container" >&2; echo "quadlet-generator[7]: Loading source drop-in file /usr/share/containers/systemd/y.container.d/50.conf" >&2; echo "---y.service---"`
+	made := makes("y.service", "stead-network.service")
+	// As systemd does: it warns of an unknown key and exits 0, and fails for a unit that needs a missing one.
+	services := func(says string) map[string]string {
+		return map[string]string{"quadlet": made, "systemd-analyze": `case "$*" in *" /usr/"*) ;; *) ` + says + ` ;; esac`}
+	}
 	withMask := []mutation{write(baseUnit+"hello.service", install), link(baseUnit+"boot.automount", "/dev/null")}
 	tests := []struct {
 		name  string
@@ -657,19 +668,25 @@ func TestSharedChecks(t *testing.T) {
 		fakes map[string]string
 		want  string
 	}{
-		{"every check passes", nil, map[string]string{"quadlet": loading}, ""},
+		{"every check passes", nil, map[string]string{"quadlet": made}, ""},
 		{"Raw quadlet key that quadlet rejects", nil,
-			map[string]string{"quadlet": loading + `; echo "converting \"y.container\": unsupported key 'Bogus' in group 'Container'" >&2; exit 1`},
+			map[string]string{"quadlet": made + `; echo "converting \"y.container\": unsupported key 'Bogus' in group 'Container'" >&2; exit 1`},
 			`converting "y.container": unsupported key 'Bogus' in group 'Container'`},
-		{"quadlet fails and says nothing of its own", nil, map[string]string{"quadlet": loading + "; exit 1"},
-			"quadlet-generator[7]: Loading source unit file /usr/share/containers/systemd/y.container"},
-		{"a quadlet warning", nil, map[string]string{"quadlet": loading + `; echo "y.container: something odd" >&2`}, "y.container: something odd"},
+		{"quadlet fails without a word", nil, map[string]string{"quadlet": made + "; exit 1"}, "stead: quadlet failed"},
+		{"a quadlet warning", nil, map[string]string{"quadlet": made + `; echo "y.container: something odd" >&2`}, "y.container: something odd"},
+		{"Misspelt Service key of an app", nil, services(`echo "/tmp/x/y.service:20: Unknown key 'Memroy' in section [Service], ignoring." >&2`),
+			"/tmp/x/y.service:20: Unknown key 'Memroy' in section [Service], ignoring."},
+		{"Misspelt section in a drop-in for an app's service", []mutation{write("images/web/rootfs/etc/systemd/system/y.service.d/50.conf", "[Servce]\n")},
+			services(`echo "/etc/systemd/system/y.service.d/50.conf:1: Unknown section 'Servce'. Ignoring." >&2; exit 1`),
+			"/etc/systemd/system/y.service.d/50.conf:1: Unknown section 'Servce'. Ignoring."},
+		{"App that needs a unit missing from the image", nil,
+			services(`echo "y.service: Failed to create y.service/start: Unit db.service not found." >&2; exit 1`), ""},
 		{"Update time that systemd rejects", nil,
-			map[string]string{"quadlet": loading, "systemd-analyze": `echo "stead-update.timer:5: Failed to parse calendar specification, ignoring: nonsense" >&2`},
+			map[string]string{"quadlet": made, "systemd-analyze": `echo "stead-update.timer:5: Failed to parse calendar specification, ignoring: nonsense" >&2`},
 			"stead-update.timer:5: Failed to parse calendar specification, ignoring: nonsense"},
-		{"systemd-analyze fails without a word", nil, map[string]string{"quadlet": loading, "systemd-analyze": "exit 1"}, "stead: systemd-analyze verify failed"},
-		{"Masked unit is not verified", withMask, map[string]string{"quadlet": loading}, ""},
-		{"a layer file under /var", []mutation{write("layers/base/rootfs/var/seed", "x\n")}, map[string]string{"quadlet": loading},
+		{"systemd-analyze fails without a word", nil, map[string]string{"quadlet": made, "systemd-analyze": "exit 1"}, "stead: systemd-analyze verify failed"},
+		{"Masked unit is not verified", withMask, map[string]string{"quadlet": made}, ""},
+		{"a layer file under /var", []mutation{write("layers/base/rootfs/var/seed", "x\n")}, map[string]string{"quadlet": made},
 			"stead: /var/seed is under /var, which bootc fills only when it installs a host"},
 	}
 	for _, tt := range tests {
@@ -682,10 +699,16 @@ func TestSharedChecks(t *testing.T) {
 			if (code != 0) != (tt.want != "") || tt.want != "" && !slices.Contains(strings.Split(out, "\n"), tt.want) {
 				t.Errorf("exit %d, want a failure: %v, with the line %q\n%s", code, tt.want != "", tt.want, out)
 			}
-			if got := called(t, log, "quadlet"); !slices.Equal(got, []string{"-dryrun"}) {
-				t.Errorf("quadlet %q, want -dryrun", got)
+			if got, want := called(t, log, "quadlet"), []string{"-no-kmsg-log", "/services"}; !slices.Equal(got, want) {
+				t.Errorf("quadlet %q, want %q", got, want)
 			}
 			if strings.Contains(tt.name, "quadlet") {
+				return
+			}
+			if want := verifyServices + "stead-network.service /services/y.service"; !slices.Contains(log, want) {
+				t.Errorf("the checks do not run %q:\n%s", want, strings.Join(log, "\n"))
+			}
+			if strings.HasPrefix(tt.name, "Misspelt") {
 				return
 			}
 			want := []string{"verify"}
@@ -706,9 +729,8 @@ func TestSharedChecks(t *testing.T) {
 		c := shared(t, "web", clean,
 			write(etc+"y.service.d/limits.conf", "[Service]\nLimitNOFILE=4096\n"),
 			write(etc+"sshd.service.d/limits.conf", "[Service]\nLimitNOFILE=4096\n"))
-		// The image holds a unit file for every unit but y.service, which quadlet makes at boot.
 		log, out, code := run(t, c.script(t, -2), true, map[string]string{
-			"quadlet":   loading,
+			"quadlet":   made,
 			"systemctl": `case "$*" in "list-unit-files y.service") exit 1 ;; list-unit-files*) ;; *) exit 2 ;; esac`,
 		})
 		want := []string{"verify", "/etc/systemd/system/sshd.service"}
@@ -718,6 +740,9 @@ func TestSharedChecks(t *testing.T) {
 		}
 		if got := called(t, log, "systemd-analyze"); code != 0 || !slices.Equal(got, want) {
 			t.Errorf("exit %d, systemd-analyze %q\nwant a pass and %q\n%s", code, got, want, out)
+		}
+		if want := verifyServices + "stead-network.service /services/y.service"; !slices.Contains(log, want) {
+			t.Errorf("the checks do not run %q:\n%s", want, strings.Join(log, "\n"))
 		}
 	})
 }
@@ -920,8 +945,9 @@ func TestHost(t *testing.T) {
 	}
 	t.Run("a host with units of its own", func(t *testing.T) {
 		c := host(t, "db1", units...)
-		log, out, code := run(t, c.script(t, 0), true, nil)
-		want := []string{"systemctl enable hello.service", "quadlet -dryrun", "systemd-analyze verify /etc/systemd/system/hello.service"}
+		log, out, code := run(t, c.script(t, 0), true, map[string]string{"quadlet": makes("extra.service", "y.service")})
+		want := []string{"systemctl enable hello.service", "quadlet -no-kmsg-log /services", verifyServices + "extra.service /services/y.service",
+			"systemd-analyze verify /etc/systemd/system/hello.service"}
 		if code != 0 || !slices.Equal(log, want) {
 			t.Errorf("exit %d after %q, want a pass after %q\n%s", code, log, want, out)
 		}
@@ -950,7 +976,17 @@ func TestHost(t *testing.T) {
 	t.Run("Host unit that systemd rejects", func(t *testing.T) {
 		c := host(t, "db1", units...)
 		const warning = "/etc/systemd/system/hello.service:5: Unknown key 'Bogus' in section [Service], ignoring."
-		_, out, code := run(t, c.script(t, 0), true, map[string]string{"systemd-analyze": `echo "` + warning + `" >&2`})
+		_, out, code := run(t, c.script(t, 0), true, map[string]string{"systemd-analyze": `case "$*" in *hello.service) echo "` + warning + `" >&2 ;; esac`})
+		if code == 0 || !slices.Contains(strings.Split(out, "\n"), warning) {
+			t.Errorf("exit %d, want a failure with the line %q\n%s", code, warning, out)
+		}
+	})
+
+	t.Run("Unknown key in a host's own container", func(t *testing.T) {
+		c := host(t, "db1", units...)
+		const warning = "/services/extra.service:9: Unknown key 'Memroy' in section [Service], ignoring."
+		_, out, code := run(t, c.script(t, 0), true, map[string]string{"quadlet": makes("extra.service"),
+			"systemd-analyze": `case $2 in */extra.service) echo "$2:9: Unknown key 'Memroy' in section [Service], ignoring." >&2 ;; esac`})
 		if code == 0 || !slices.Contains(strings.Split(out, "\n"), warning) {
 			t.Errorf("exit %d, want a failure with the line %q\n%s", code, warning, out)
 		}

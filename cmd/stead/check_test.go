@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -345,7 +346,7 @@ func TestCheck(t *testing.T) {
 		{"Address without a registry host", []mutation{replace(web, "address: registry.example.com/stead/web", "address: user/img")},
 			[]string{"images/web/image.yml:1: address: not registry/path: user/img"}},
 		{"Relative data_root", []mutation{replace(web, "data_root: /var/lib/appdata", "data_root: var/lib/appdata")},
-			[]string{"images/web/image.yml:4: data_root: not an absolute path: var/lib/appdata"}},
+			[]string{"images/web/image.yml:4: data_root: bad path var/lib/appdata, want an absolute path of letters, digits, ., _ and -, with no . or .. segment and no / at the end"}},
 		{"Import of a missing layer", []mutation{replace(web, "  - base\n", "  - nope\n")},
 			[]string{"images/web/image.yml:6: imports: no layer named nope"}},
 		{"public is not true or false", []mutation{replace(web, "public: true", "public: maybe")},
@@ -1020,6 +1021,212 @@ func TestCheckUpdateTime(t *testing.T) {
 		if code != 1 || !strings.Contains(stderr, "skopeo is not on PATH") || strings.Contains(stderr, "not checking update times") {
 			t.Errorf("exit %d, stderr %q; want exit 1, the skopeo error and no update note", code, stderr)
 		}
+	})
+}
+
+func lateApp(name, lines string) mutation {
+	return write("images/web/apps/"+name+".yml", "image: registry.example.com/x:1\n"+lines)
+}
+
+func imageLine(line string) mutation {
+	return write("images/plain/image.yml", "address: registry.example.com/stead/plain\nfedora: 44\npublic: true\n"+line+"\n")
+}
+
+func TestLateMistakes(t *testing.T) {
+	const (
+		apps     = "images/web/apps/"
+		web1Host = "hosts/web1/host.yml"
+		size     = `memory: want a size such as 256M, not `
+		small    = ` is under 1 MiB; a number without a unit is in bytes, so write 256M for 256 MiB`
+		hostname = `hosts/web1/host.yml:2: hostname: want labels of letters, digits and dashes, joined by dots, with no dash at either end of a label and at most 64 characters in all, not `
+		user     = `user: want a number of at most 65535, because podman gives a container at most 65536 IDs, not `
+		root     = "images/plain/image.yml:4: data_root: bad path %, want an absolute path of letters, digits, ., _ and -, with no . or .. segment and no / at the end"
+		host     = ": host folder name: want letters, digits, _, . and -, starting with a letter, digit or _, at most 128 characters"
+		image    = ": image folder name: want lowercase letters and digits, with only ., _, __ or dashes between them"
+		site     = "images/web/apps/site.yml"
+		forum    = "images/db/apps/forum.yml"
+	)
+	named := func(name string) mutation { return replace(web1Host, "hostname: web1.example.com", "hostname: "+name) }
+	badRoot := func(v string) string { return strings.Replace(root, "%", v, 1) }
+	onHost := func(name string) mutation {
+		return write("hosts/"+name+"/host.yml", "image: plain\nhostname: x.example.com\n")
+	}
+	type run struct {
+		muts []mutation
+		want []string
+	}
+	tests := []struct {
+		name string
+		runs []run
+	}{
+		{"Memory that podman cannot read", []run{{[]mutation{
+			lateApp("a", "memory: lots\n"), lateApp("b", "memory: -1\n"), lateApp("c", "memory: 5x\n"), lateApp("d", "memory: 5mbb\n"), lateApp("e", "memory: 5  m\n"),
+			lateApp("f", "memory: [64M]\n"),
+			replace(forum, "memory: 512M", "memory: 512Q"),
+		}, []string{
+			"images/db/apps/forum.yml:20: " + size + `"512Q"`,
+			apps + "a.yml:2: " + size + `"lots"`,
+			apps + "b.yml:2: " + size + `"-1"`,
+			apps + "c.yml:2: " + size + `"5x"`,
+			apps + "d.yml:2: " + size + `"5mbb"`,
+			apps + "e.yml:2: " + size + `"5  m"`,
+			apps + "f.yml:2: memory: want a string, got a list",
+		}}}},
+		{"Memory under 1 MiB", []run{{[]mutation{
+			lateApp("a", "memory: 256\n"), lateApp("b", "memory: 1\n"), lateApp("c", "memory: 1048575\n"), lateApp("d", "memory: 1023k\n"),
+		}, []string{
+			apps + `a.yml:2: memory: "256"` + small,
+			apps + `b.yml:2: memory: "1"` + small,
+			apps + `c.yml:2: memory: "1048575"` + small,
+			apps + `d.yml:2: memory: "1023k"` + small,
+		}}}},
+		{"Host name with a space", []run{
+			{[]mutation{named("web1 example")}, []string{hostname + `"web1 example"`}},
+			{[]mutation{named("web_1")}, []string{hostname + `"web_1"`}},
+			{[]mutation{named("web1-.example.com")}, []string{hostname + `"web1-.example.com"`}},
+			{[]mutation{named("-web1")}, []string{hostname + `"-web1"`}},
+			{[]mutation{named("web1..example.com")}, []string{hostname + `"web1..example.com"`}},
+			{[]mutation{named("''")}, []string{hostname + `""`}},
+			{[]mutation{remove("hosts/web1/secrets"), named("")}, []string{"hosts/web1/host.yml:1: hostname: required"}},
+			{[]mutation{named("[web1]")}, []string{"hosts/web1/host.yml:2: hostname: want a string, got a list"}},
+		}},
+		{"Host name of 65 characters", []run{
+			{[]mutation{named(strings.Repeat("a", 65))}, []string{hostname + `"` + strings.Repeat("a", 65) + `"`}},
+			{[]mutation{named(strings.Repeat("a", 53) + ".example.com")}, []string{hostname + `"` + strings.Repeat("a", 53) + `.example.com"`}},
+		}},
+		{"Update time that never comes again", []run{
+			{[]mutation{imageLine("update: 2020-01-01 04:00")}, []string{"images/plain/image.yml:4: update: 2020-01-01 04:00 never comes again, so the hosts would never update"}},
+			{[]mutation{imageLine("update: Sat 2020-01-01")}, []string{"images/plain/image.yml:4: update: Sat 2020-01-01 never comes again, so the hosts would never update"}},
+			{[]mutation{imageLine("update: 2099-01-01 04:00")}, nil},
+			{[]mutation{imageLine("update: Sun 04:00")}, nil},
+		}},
+		{"Tmpfs on a volume's path", []run{{[]mutation{
+			lateApp("a", "memory: 64M\nvolumes: [data:/data, /srv/x:/srv/x/:ro]\ntmpfs:\n  - /run\n  - /data\n  - /srv/x:size=1m\n  - /data/sub\n"),
+			lateApp("b", "memory: 64M\nvolumes: [data:/data]\ntmpfs: [/data/]\n"),
+			replace(forum, "    name: db\n", "    name: db\n    tmpfs: [/files, /var/lib/postgresql/data]\n"),
+		}, []string{
+			"images/db/apps/forum.yml:20: tmpfs: /var/lib/postgresql/data is also the target of data/postgres:/var/lib/postgresql/data",
+			apps + "a.yml:6: tmpfs: /data is also the target of data:/data",
+			apps + "a.yml:7: tmpfs: /srv/x is also the target of /srv/x:/srv/x/:ro",
+			apps + "b.yml:4: tmpfs: /data is also the target of data:/data",
+		}}}},
+		{"Tmpfs on a file secret's path", []run{{[]mutation{
+			replace(site, "secrets: [site]", "secrets: [site/KEY:/run/key]\ntmpfs:\n  - /run\n  - /run/key:mode=700"),
+		}, []string{site + ":20: tmpfs: /run/key is also the target of site/KEY:/run/key"}}}},
+		{"User number above 65535", []run{{[]mutation{
+			lateApp("a", "user: 70000\nmemory: 64M\n"), lateApp("b", "user: 65536\nmemory: 64M\n"), lateApp("c", "user: postgres:65536\nmemory: 64M\n"),
+			lateApp("d", "user: 99999999999999999999:0\nmemory: 64M\nhost_root: false\n"),
+			replace(forum, "    name: db\n", "    name: db\n    user: 70000\n"),
+		}, []string{
+			"images/db/apps/forum.yml:20: " + user + `"70000"`,
+			apps + "a.yml:2: " + user + `"70000"`,
+			apps + "b.yml:2: " + user + `"65536"`,
+			apps + "c.yml:2: " + user + `"postgres:65536"`,
+			apps + "d.yml:2: " + user + `"99999999999999999999:0"`,
+		}}}},
+		{"data_root with a slash at the end", []run{{[]mutation{imageLine("data_root: /srv/apps/")}, []string{badRoot("/srv/apps/")}}}},
+		{"data_root that is only a slash", []run{
+			{[]mutation{imageLine("data_root: /")}, []string{badRoot("/")}},
+			{[]mutation{imageLine("data_root: /srv//apps")}, []string{badRoot("/srv//apps")}},
+		}},
+		{"data_root with a space", []run{
+			{[]mutation{imageLine("data_root: /srv/my data")}, []string{badRoot("/srv/my data")}},
+			{[]mutation{imageLine("data_root: /srv/a:b")}, []string{badRoot("/srv/a:b")}},
+		}},
+		{"data_root with a .. segment", []run{
+			{[]mutation{imageLine("data_root: /srv/../apps")}, []string{badRoot("/srv/../apps")}},
+			{[]mutation{imageLine("data_root: /srv/./apps")}, []string{badRoot("/srv/./apps")}},
+		}},
+		{"Host folder name with a space", []run{
+			{[]mutation{imageLine(""), onHost("web 1")}, []string{"hosts/web 1" + host}},
+			{[]mutation{imageLine(""), onHost(strings.Repeat("a", 129))}, []string{"hosts/" + strings.Repeat("a", 129) + host}},
+			{[]mutation{write("hosts/web 1/host.yml", "image: nope\nhostname: x.example.com\n")}, []string{"hosts/web 1" + host, "hosts/web 1/host.yml:1: image: no image named nope"}},
+			// It counts as failed, so its rootfs/ is not rendered.
+			{[]mutation{imageLine(""), onHost("web 1"), write("hosts/web 1/rootfs/usr/lib/stead/registry", "x\n")}, []string{"hosts/web 1" + host}},
+		}},
+		{"Host folder name that starts with a dash", []run{
+			{[]mutation{imageLine(""), onHost("-web1")}, []string{"hosts/-web1" + host}},
+		}},
+		{"Image folder name with an uppercase letter", []run{
+			{[]mutation{write("images/Web/image.yml", "address: registry.example.com/stead/x\nfedora: 44\npublic: true\n")}, []string{"images/Web" + image}},
+			{[]mutation{write("images/Web/image.yml", "address: registry.example.com/stead/x\n")}, []string{"images/Web" + image, "images/Web/image.yml:1: fedora: required"}},
+			// It counts as failed, so its host is not checked for the secret that its app lists.
+			{[]mutation{
+				write("images/Web/image.yml", "address: registry.example.com/stead/x\nfedora: 44\npublic: true\n"),
+				write("images/Web/apps/a.yml", "image: registry.example.com/x:1\nmemory: 64M\nsecrets: [a]\n"),
+				write("hosts/x/host.yml", "image: Web\nhostname: x.example.com\n"),
+			}, []string{"images/Web" + image}},
+		}},
+		{"Image folder name that ends in a dash", []run{
+			{[]mutation{write("images/web-/image.yml", "address: registry.example.com/stead/x\nfedora: 44\n")}, []string{"images/web-" + image}},
+			{[]mutation{write("images/web___1/image.yml", "address: registry.example.com/stead/x\nfedora: 44\n")}, []string{"images/web___1" + image}},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var env []string
+			if strings.HasPrefix(tt.name, "Update time") {
+				if _, err := exec.LookPath("systemd-analyze"); err != nil {
+					t.Skip("no systemd-analyze on PATH")
+				}
+				env = []string{"SYSTEMD_COLORS=1", "LC_ALL=de_DE.UTF-8"} // a user's own settings
+			}
+			for _, r := range tt.runs {
+				got, _, code := runEnv(t, devBin, env, r.muts...)
+				if (code == 1) != (r.want != nil) || code > 1 || !slices.Equal(got, r.want) {
+					t.Errorf("exit %d, stdout:\n%s\nwant stdout:\n%s", code, strings.Join(got, "\n"), strings.Join(r.want, "\n"))
+				}
+			}
+		})
+	}
+}
+
+func TestStillValid(t *testing.T) {
+	passes := func(t *testing.T, muts ...mutation) {
+		t.Helper()
+		if got, _, code := run(t, devBin, muts...); code != 0 || got != nil {
+			t.Errorf("exit %d, stdout:\n%s\nwant exit 0 and no stdout", code, strings.Join(got, "\n"))
+		}
+	}
+	apps := func(key string, values ...string) (muts []mutation) {
+		for i, v := range values {
+			muts = append(muts, lateApp("v"+strconv.Itoa(i), key+": "+v+"\n"))
+		}
+		return muts
+	}
+
+	t.Run("Memory sizes that podman reads", func(t *testing.T) {
+		passes(t, apps("memory", "64M", "1.5g", "256mb", "268435456", "0", "'256 mb'", ".5g", "1MiB", "1048576", "5.m", "0x1p28", "1e9b", "2T",
+			"0b", "0.5", "-0", `""`, "' '", `" 256M\n"`, `'"256M"'`)...)
+	})
+	t.Run("Host names", func(t *testing.T) {
+		for _, n := range []string{"web1", "web1.example.com", strings.Repeat("a", 64), "1", "a--b.4", "Web1.Example.com"} {
+			passes(t, replace("hosts/web1/host.yml", "hostname: web1.example.com", "hostname: "+n))
+		}
+	})
+	t.Run("Users", func(t *testing.T) {
+		passes(t, lateApp("a", "memory: 64M\nuser: 65534:65534\n"), lateApp("b", "memory: 64M\nuser: nobody\n"),
+			lateApp("c", "memory: 64M\nuser: 70000\nhost_root: true\n"), lateApp("d", "memory: 64M\nuser: 65535:nobody\n"),
+			lateApp("e", "memory: 64M\nuser: 70000a\n"),
+			replace("images/db/apps/forum.yml", "    name: db\n", "    name: db\n    user: 65535:65535\n"))
+	})
+	t.Run("Data roots", func(t *testing.T) {
+		for _, v := range []string{"/srv/apps", "/var/lib/app.data", "/data", "/srv/..a/_b-", "''", ""} {
+			passes(t, imageLine("data_root: "+v))
+		}
+	})
+	t.Run("Folder names", func(t *testing.T) {
+		const image = "web_1.x--y"
+		muts := []mutation{
+			write("layers/My Layer/rootfs/etc/x", "x\n"),
+			write("images/.old/x", ""), write("hosts/.old one/x", ""),
+			write("images/"+image+"/image.yml", "address: registry.example.com/stead/x\nfedora: 44\npublic: true\nimports: [My Layer]\n"),
+			write("images/a__b/image.yml", "address: registry.example.com/stead/x\nfedora: 44\npublic: true\n"),
+		}
+		for _, h := range []string{"web1.example.com", "Web_1", "_x", strings.Repeat("a", 128)} {
+			muts = append(muts, write("hosts/"+h+"/host.yml", "image: "+image+"\nhostname: x.example.com\n"))
+		}
+		passes(t, muts...)
 	})
 }
 

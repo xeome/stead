@@ -189,7 +189,7 @@ var appKeys = replace(site, "network: own\n", "network: own\n"+containerKeys)
 
 var forumPod = `[Pod]
 PodName=forum
-UserNS=auto
+UserNS=auto:size=65536
 Network=forum.network
 PublishPort=127.0.0.1:8080:3000
 PublishPort=0.0.0.0:2222:22
@@ -385,6 +385,28 @@ func TestHostNetwork(t *testing.T) {
 					t.Errorf("%s.container has the line %q", m, l)
 				}
 			}
+		}
+	})
+}
+
+func TestPodUserRange(t *testing.T) {
+	t.Run("Pod gets 65536 user IDs", func(t *testing.T) {
+		userNS := func(image, unit string) (out []string) {
+			for _, l := range lines(text(t, imageOf(t, load(t), image), units+unit)) {
+				if strings.HasPrefix(l, "UserNS=") {
+					out = append(out, l)
+				}
+			}
+			return out
+		}
+		if got, want := userNS("db", "forum.pod"), []string{"UserNS=auto:size=65536"}; !slices.Equal(got, want) {
+			t.Errorf("forum.pod holds %q, want %q", got, want)
+		}
+		if got := userNS("db", "forum-db.container"); got != nil {
+			t.Errorf("forum-db.container holds %q, want no UserNS= line", got)
+		}
+		if got, want := userNS("web", "site.container"), []string{"UserNS=auto"}; !slices.Equal(got, want) {
+			t.Errorf("site.container holds %q, want %q", got, want)
 		}
 	})
 }

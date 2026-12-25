@@ -30,6 +30,13 @@ When `systemd-analyze` is on PATH, stead SHALL check `update` with `systemd-anal
 - **WHEN** line 3 of `images/web/image.yml` is `update: "every tuesday at 4"`, and `systemd-analyze` is not on PATH
 - **THEN** `stead check` prints `stead: systemd-analyze is not on PATH, not checking update times` to stderr, nothing to stdout, and exits 0
 
+### Requirement: Update time comes again
+When `systemd-analyze` is on PATH, an `update` value that never comes again SHALL fail, because the hosts would never update. So a single date passes until it is over.
+
+#### Scenario: Update time that never comes again
+- **WHEN** line 4 of `images/plain/image.yml` is `update: 2020-01-01 04:00`
+- **THEN** stead prints `images/plain/image.yml:4: update: 2020-01-01 04:00 never comes again, so the hosts would never update` and exits 1
+
 ### Requirement: Address is registry/path
 `address` SHALL be a registry host followed by a path, such as `registry.example.com/stead/web`. The registry host is the part before the first `/` and SHALL contain `.` or `:` or be `localhost`.
 
@@ -41,12 +48,16 @@ When `systemd-analyze` is on PATH, stead SHALL check `update` with `systemd-anal
 - **WHEN** line 1 of `images/web/image.yml` is `address: user/img`
 - **THEN** stead prints `images/web/image.yml:1: address: not registry/path: user/img` and exits 1
 
-### Requirement: data_root is absolute
-`data_root` SHALL be an absolute path.
+### Requirement: data_root is a plain absolute path
+`data_root` SHALL be an absolute path in which each slash is followed by at least one letter, digit, `.`, `_` or `-`, with no `.` or `..` segment. So `/` alone and a slash at the end SHALL fail. Without the key, or with an empty value, it SHALL be `/var/lib/stead`.
 
 #### Scenario: Relative data_root
 - **WHEN** line 4 of `images/web/image.yml` is `data_root: var/lib/appdata`
-- **THEN** stead prints `images/web/image.yml:4: data_root: not an absolute path: var/lib/appdata` and exits 1
+- **THEN** stead prints `images/web/image.yml:4: data_root: bad path var/lib/appdata, want an absolute path of letters, digits, ., _ and -, with no . or .. segment and no / at the end` and exits 1
+
+#### Scenario: data_root with a slash at the end
+- **WHEN** line 4 of `images/plain/image.yml` is `data_root: /srv/apps/`
+- **THEN** stead prints `images/plain/image.yml:4: data_root: bad path /srv/apps/, want an absolute path of letters, digits, ., _ and -, with no . or .. segment and no / at the end` and exits 1
 
 ### Requirement: Imports name layers
 Each `imports` entry SHALL name a folder under `layers/`.

@@ -81,6 +81,20 @@ type Image struct {
 	Public    bool
 }
 
+func (img *Image) ListsSecret(name string) bool {
+	for _, a := range img.Apps {
+		for _, c := range a.Containers {
+			if slices.ContainsFunc(c.Secrets, func(entry string) bool {
+				file, _, _, _ := FileSecret(entry)
+				return file == name
+			}) {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(img.Plugins, func(u *PluginUse) bool { return u.On && slices.Contains(u.Secrets, name) })
+}
+
 // OK is false when the host or its image failed a check.
 type Host struct {
 	Name, Dir, Image, Hostname string
@@ -252,6 +266,9 @@ func (c *checker) check(wantVersion string) *Repo {
 	for _, i := range slices.Sorted(maps.Keys(images)) {
 		n := len(c.fails)
 		rel := "images/" + i
+		if !imageDirRe.MatchString(i) {
+			c.fail(rel, 0, "image folder name: want lowercase letters and digits, with only ., _, __ or dashes between them")
+		}
 		c.only(rel, map[string]bool{"image.yml": file, "apps": dir, "rootfs": dir, "Containerfile": file})
 		var f imageFile
 		m := emptyMap
@@ -273,6 +290,9 @@ func (c *checker) check(wantVersion string) *Repo {
 	for _, h := range slices.Sorted(maps.Keys(hosts)) {
 		n := len(c.fails)
 		rel := "hosts/" + h
+		if !hostDirRe.MatchString(h) {
+			c.fail(rel, 0, "host folder name: want letters, digits, _, . and -, starting with a letter, digit or _, at most 128 characters")
+		}
 		c.only(rel, map[string]bool{"host.yml": file, "rootfs": dir, "secrets": dir})
 		host := &Host{Name: h, Dir: filepath.Join(c.root, rel)}
 		secrets, secretsDir := c.kind(rel + "/secrets")

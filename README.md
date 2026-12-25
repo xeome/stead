@@ -13,7 +13,7 @@ stead turns a git repo of YAML files into bootable host images. Each host runs [
 - **One image per host.** `stead build` builds one shared image per image and a thin image per host on top of it. The app images are pinned by digest, so a host gets exactly what was built.
 - **Secrets are encrypted to each host.** Secrets are [sops](https://github.com/getsops/sops) files, encrypted to the host's SSH host key and your own age key. The host decrypts them at boot.
 - **Only the release branch ships.** `stead push` refuses an image that was not built from the tip of the release branch on origin. Only a host marked `test_host: true` skips this check.
-- **Hosts update themselves.** At the update time you set, a host downloads its new image and reboots into it. [greenboot](https://github.com/fedora-iot/greenboot) checks the apps after the reboot. A failed boot rolls back, and the host never applies that image again.
+- **Hosts update themselves.** At the update time you set, a host downloads its new image and reboots into it. [greenboot](https://github.com/fedora-iot/greenboot-rs) checks the apps after the reboot. When that check fails, the host goes back to its old image and does not apply the new one again. A new kernel that does not start at all [does not go back yet](https://github.com/fedora-iot/greenboot-rs/issues/232).
 - **CI does the routine work.** A GitHub Action checks, builds and pushes on a schedule, and scans the images for known-exploited vulnerabilities.
 
 ## Requirements
@@ -68,7 +68,11 @@ memory: 256M
 
 stead drops all capabilities, so some images need more keys to start. `command`, `user`, `cap_add` (`ALL` passes with a warning) and `tmpfs` are named as in Docker Compose. `command` takes only a string, and its `$` and `%` reach the container as written.
 
-4. Add a host. `ssh_host_key` is the machine's SSH host key. `ssh-keyscan -t ed25519 <machine>` prints it.
+4. Add a host. `ssh_host_key` is the machine's SSH host key. This prints it in the form that `host.yml` wants:
+
+```text
+ssh-keyscan -t ed25519 <machine> | awk '!/^#/ {print $2, $3}'
+```
 
 ```yaml
 # hosts/web1/host.yml
@@ -155,6 +159,28 @@ Every change reaches a host as a new image and a reboot, including a one-line co
 
 Today, every host of an image updates at the same `update` time. stead doesn't stagger hosts yet, so give hosts that must not reboot together different images, or leave `update` unset and roll out by hand.
 
+### When a host went back or stayed on its old image
+
+Run these as root on the host:
+
+```text
+bootc status                                    # the image that runs now
+journalctl -u greenboot-healthcheck.service     # the boot checks of each boot, and which one failed
+journalctl -u stead-update.service              # what the updater did, and why it did not apply an image
+cat /var/lib/stead/bad-digests                  # the images that failed their boot checks on this host
+```
+
+The updater skips every image in `bad-digests`. If the image was not at fault, remove its line, then start the update by hand:
+
+```text
+sed -i '/^sha256:<digest>$/d' /var/lib/stead/bad-digests
+systemctl start --no-block stead-update
+```
+
+Without `--no-block` the command ends with an error, because the reboot into the new image stops it.
+
+To get a message when a boot check or the updater fails, put an executable script in `rootfs/usr/lib/stead/alert.d/` of a layer, an image or a host. The host runs it with two arguments, `red` or `warning` and a title, and with the last log lines on stdin. See [host-files](openspec/specs/host-files/spec.md) for the details.
+
 ## Security
 
 - Secrets in an image are encrypted, but the image holds everything else in plain text: app configs, env files, and the host names, which are the image tags. With `public: true`, anyone who can reach the registry can read all of that.
@@ -162,7 +188,7 @@ Today, every host of an image updates at the same `update` time. stead doesn't s
 
 ## Updating app images
 
-`stead update` looks up the current digest of each app image and writes it behind the tag, such as `image: registry.example.com/web:1@sha256:…`, so that Git shows which version a host gets. It changes nothing else in the file and never moves to a newer tag. An image without a tag gets `:latest`.
+`stead update` looks up the current digest of each app image and writes it behind the tag, such as `image: registry.example.com/web:1@sha256:…`, so that Git shows which version a host gets. It changes nothing else in the file and never moves to a newer tag. An image that names only a digest keeps it. An image with neither a tag nor a digest gets `:latest`.
 
 ```text
 stead update web

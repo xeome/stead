@@ -124,7 +124,7 @@ Where two levels hold the same path, the shared build SHALL enable, verify and r
 - **THEN** the shared build neither enables nor verifies `hello.service`, and stead prints `web: hello.service off: masked in image web rootfs/`
 
 ### Requirement: Masked units
-A `rootfs/` masks a unit with a symlink to `/dev/null` that has the unit's name, in `/etc/systemd/system`, or in `/usr/lib/systemd/system` when `/etc/systemd/system` holds no file of that name. The shared build SHALL NOT enable, disable or verify a unit that its levels mask, stead's own units included, because systemd refuses a masked unit. It SHALL report the unit as off, once, with the reason `masked in layer <name> rootfs/` or `masked in image <name> rootfs/`.
+A `rootfs/` masks a unit with a symlink to `/dev/null` that has the unit's name, in `/etc/systemd/system`, or in `/usr/lib/systemd/system` when the first folder holds no file of that name. The shared build SHALL NOT enable, disable or, unless it is made from an app, verify a unit that its levels mask, stead's own units included, because systemd refuses a masked unit. It SHALL report the unit as off, once, with the reason `masked in layer <name> rootfs/` or `masked in image <name> rootfs/`.
 
 #### Scenario: Unit masked through /etc
 - **WHEN** layer `base` of image `web` holds `rootfs/usr/lib/systemd/system/hello.service` with an `[Install]` section, and `images/web/rootfs/etc/systemd/system/hello.service` is a symlink to `/dev/null`
@@ -139,7 +139,7 @@ A `rootfs/` masks a unit with a symlink to `/dev/null` that has the unit's name,
 - **THEN** the shared build does not verify `sshd.service`, and passes
 
 ### Requirement: Masked units of a host
-A host build SHALL NOT enable or verify a unit that the host's `rootfs/` masks, and SHALL report it as off with the reason `masked in host rootfs/`.
+A host build SHALL NOT enable or, unless it is made from an app, verify a unit that the host's `rootfs/` masks, and SHALL report it as off with the reason `masked in host rootfs/`.
 
 #### Scenario: Host masks a unit
 - **WHEN** host `db1` holds `rootfs/usr/lib/systemd/system/hello.service` with an `[Install]` section, and `rootfs/etc/systemd/system/hello.service` and `rootfs/etc/systemd/system/sshd.service` as symlinks to `/dev/null`
@@ -160,14 +160,25 @@ The shared build SHALL give `data_root` and everything below it the SELinux labe
 - **THEN** the shared build runs `semanage fcontext -a -t container_file_t '/var/lib/appdata(/.*)?'`
 
 ### Requirement: Quadlet check
-After the last level the shared build SHALL run `/usr/libexec/podman/quadlet -dryrun`, and SHALL fail when it exits non-zero or prints a warning about a unit. A host build SHALL run the same check when the host's `rootfs/` holds a file in `/usr/share/containers/systemd` or `/etc/containers/systemd`.
+After the last level the shared build SHALL run `/usr/libexec/podman/quadlet`, and SHALL fail when it exits non-zero or prints a warning about a unit. A host build SHALL run the same check, and the check of the next requirement, when the host's `rootfs/` holds a file in `/usr/share/containers/systemd` or `/etc/containers/systemd`.
 
 #### Scenario: Raw quadlet key that quadlet rejects
 - **WHEN** an app of image `web` has the raw `Container` line `Bogus=1`, and quadlet exits 1 with `unsupported key 'Bogus' in group 'Container'`
 - **THEN** the shared build fails and prints that line
 
+### Requirement: Services made from apps
+The build SHALL run `systemd-analyze verify` on the services that quadlet makes, with the drop-ins that the image holds for them, and SHALL fail and print the line when it says `Unknown key` or `Unknown section`, because systemd ignores such a line on the host. Other output SHALL NOT fail the build, because an app may need a unit that only a host's `rootfs/` brings.
+
+#### Scenario: Misspelt Service key of an app
+- **WHEN** app `y` of image `web` has the raw `Service` line `Memroy=1`
+- **THEN** the shared build fails and prints a line that holds `Unknown key 'Memroy' in section [Service], ignoring.`
+
+#### Scenario: App that needs a unit missing from the image
+- **WHEN** app `y` of image `web` has the raw `Unit` line `Requires=db.service`, and the image holds no `db.service`
+- **THEN** the shared build passes
+
 ### Requirement: Unit verification
-The shared build SHALL fail when `systemd-analyze verify` prints anything for one of stead's units, for a unit file of a `rootfs/`, or for a unit that a drop-in folder of either extends. A template unit SHALL be verified as its instance `x`. A unit that is a symlink, or that a `rootfs/` masks, SHALL NOT be verified. A host build SHALL verify the units of the host's `rootfs/` the same way.
+The shared build SHALL fail when `systemd-analyze verify` prints anything for one of stead's units, for a unit file of a `rootfs/`, or for a unit that a drop-in folder of either extends. A template unit SHALL be verified as its instance `x`. A unit that is a symlink, or that a `rootfs/` masks, SHALL NOT be verified, unless it is a service made from an app. A host build SHALL verify the units of the host's `rootfs/` the same way.
 
 #### Scenario: Masked unit is not verified
 - **WHEN** layer `base` holds `rootfs/usr/lib/systemd/system/boot.automount` as a symlink to `/dev/null`, and `hello.service` beside it as a file
@@ -178,11 +189,11 @@ The shared build SHALL fail when `systemd-analyze verify` prints anything for on
 - **THEN** the build of `db1` fails and prints that line
 
 ### Requirement: Drop-in without a unit file
-A unit that a drop-in folder extends SHALL be verified only when the image holds a unit file for it, because `systemd-analyze verify` does not find a unit that a generator makes at boot, such as an app's service. It SHALL NOT be verified when it is masked in the image, whoever masked it, because `systemd-analyze verify` fails on a masked unit and the drop-in has no effect.
+A unit that a drop-in folder extends SHALL be verified only when the image holds a unit file for it, because `systemd-analyze verify` does not find a unit that a generator makes at boot. It SHALL NOT be verified when it is masked in the image, whoever masked it, because verify fails on a masked unit and the drop-in has no effect. The exception is a service made from an app: it is verified with its drop-ins, masked or not, but in a host build only when the host's `rootfs/` holds quadlets.
 
 #### Scenario: Drop-in for a unit that a generator makes
 - **WHEN** image `web` holds `rootfs/etc/systemd/system/y.service.d/limits.conf` and `rootfs/etc/systemd/system/sshd.service.d/limits.conf`, and the image holds a unit file for `sshd.service` and none for `y.service`, the service of app `y`
-- **THEN** the shared build verifies `sshd.service` and not `y.service`, and passes
+- **THEN** the shared build verifies `sshd.service` by its name, checks the drop-in of `y.service` with the services made from apps, and passes
 
 #### Scenario: Drop-in for a unit that the image masks
 - **WHEN** layer `base` holds `rootfs/usr/lib/systemd/system/boot.automount.d/50.conf` and `rootfs/usr/lib/systemd/system/sshd.service.d/limits.conf`, and no `rootfs/` holds a file for `boot.automount` itself

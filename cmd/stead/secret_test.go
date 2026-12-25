@@ -444,3 +444,80 @@ func TestSecretEdit(t *testing.T) {
 		}
 	})
 }
+
+func TestSecretEditNotes(t *testing.T) {
+	const dir = "hosts/web1-test/secrets/"
+	// body gets the file that sops opens as $1.
+	editor := func(t *testing.T, body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "editor")
+		write(p, "#!/bin/sh\n"+body+"\n")(t, "/")
+		chmodX(t, p)
+		return "EDITOR=" + p
+	}
+	const edited = `printf 'KEY=%s\n' "$$" >"$1"`
+	setup := func(t *testing.T) (k *sopsKit, repo string) {
+		t.Helper()
+		k = newKit(t)
+		return k, k.repo(k.hostKey("host"), k.editorKey("a"))
+	}
+	edit := func(t *testing.T, k *sopsKit, repo, name, body string, want ...string) {
+		t.Helper()
+		out, code := k.stead(repo, k.as("a", editor(t, body)), "secret", "edit", "web1-test", name)
+		if code != 0 || !slices.Equal(out, want) {
+			t.Errorf("edit %s: exit %d, stdout %q; want exit 0 and %q", name, code, out, want)
+		}
+	}
+	created := func(t *testing.T, repo, name string, want bool) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(repo, dir, name+".env.sops")); (err == nil) != want || err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v; want the file to exist: %v", name, err, want)
+		}
+	}
+
+	t.Run("Editor closed without a change", func(t *testing.T) {
+		k, repo := setup(t)
+		edit(t, k, repo, "other", "exit 0")
+		created(t, repo, "other", false)
+		edit(t, k, repo, "site", edited)
+		before := k.read(filepath.Join(repo, sopsSite))
+		edit(t, k, repo, "site", "exit 0")
+		if after := k.read(filepath.Join(repo, sopsSite)); after != before {
+			t.Errorf("the file changed from:\n%s\nto:\n%s", before, after)
+		}
+		if _, code := k.stead(repo, k.as("a", editor(t, "exit 3")), "secret", "edit", "web1-test", "site"); code != 1 {
+			t.Errorf("an editor that fails: exit %d, want 1", code)
+		}
+	})
+
+	t.Run("New secret that no app lists", func(t *testing.T) {
+		k, repo := setup(t)
+		note := func(name string) string { return dir + name + ".env.sops: no app or plugin of web1-test uses it yet" }
+		edit(t, k, repo, "sit", edited, note("sit"))
+		created(t, repo, "sit", true)
+		edit(t, k, repo, "sit", edited)
+		edit(t, k, repo, "registry", edited)
+
+		// Plugin bell does not ship, because no app sets its key.
+		write("plugins/bell/plugin.yml", "app_settings: true\nsecrets: [chime]\n")(t, repo)
+		plugin("images/web/image.yml", "  bell: {}\n")(t, repo)
+		edit(t, k, repo, "chime", edited, note("chime"))
+
+		replace("images/web/image.yml", "fedora: 44\n", "")(t, repo)
+		edit(t, k, repo, "more", edited)
+		created(t, repo, "more", true)
+	})
+
+	t.Run("New secret that an app lists", func(t *testing.T) {
+		k, repo := setup(t)
+		write("plugins/ntfy/plugin.yml", "app_settings: false\nsecrets: [alerts]\n")(t, repo)
+		lateApp("a", "memory: 64M\nsecrets: [tls/KEY:/run/key]\n")(t, repo)
+		write("images/web/apps/p.yml", "containers:\n"+
+			"  - {name: a, image: registry.example.com/x:1, memory: 64M}\n"+
+			"  - {name: b, image: registry.example.com/x:1, memory: 64M, secrets: [second]}\n")(t, repo)
+		for _, n := range []string{"site", "tls", "alerts", "second"} {
+			edit(t, k, repo, n, edited)
+			created(t, repo, n, true)
+		}
+	})
+}

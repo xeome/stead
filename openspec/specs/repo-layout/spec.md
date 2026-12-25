@@ -22,6 +22,17 @@ Every entry directly under `layers/`, `images/` or `hosts/` whose name does not 
 - **WHEN** the repo holds a file `hosts/web.yml` beside the host folders
 - **THEN** stead prints `hosts/web.yml: not a folder` and exits 1
 
+### Requirement: Folder names
+The name of a host folder is an image tag, so it SHALL hold only letters, digits, `_`, `.` and `-`, start with a letter, digit or `_`, and have at most 128 characters. The name of an image folder is a part of an image name, so it SHALL hold only lowercase letters and digits, with one `.`, one `_`, `__` or dashes between them. Another name SHALL fail at the folder.
+
+#### Scenario: Host folder name with a space
+- **WHEN** the repo holds `hosts/web 1/host.yml`
+- **THEN** stead prints `hosts/web 1: host folder name: want letters, digits, _, . and -, starting with a letter, digit or _, at most 128 characters` and exits 1
+
+#### Scenario: Image folder name with an uppercase letter
+- **WHEN** the repo holds `images/Web/image.yml`
+- **THEN** stead prints `images/Web: image folder name: want lowercase letters and digits, with only ., _, __ or dashes between them` and exits 1
+
 ### Requirement: Required files
 Each `images/<name>/` folder SHALL hold `image.yml`, and each `hosts/<name>/` folder SHALL hold `host.yml`. A missing one SHALL fail as `<path>: missing`.
 

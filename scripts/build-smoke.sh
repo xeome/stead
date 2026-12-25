@@ -69,7 +69,7 @@ ln -s /dev/null "$repo/images/app/rootfs/$units/smoke-replaced.service"
 printf '[Service]\nExecStart=/usr/bin/true\n\n[Install]\nWantedBy=multi-user.target\n' >"$repo/layers/base/rootfs/$units/smoke-etc-masked.service"
 ln -s /dev/null "$repo/images/app/rootfs/etc/systemd/system/smoke-etc-masked.service"
 printf '[Service]\nLimitNOFILE=4096\n' >"$repo/images/app/rootfs/etc/systemd/system/web.service.d/limits.conf"
-# quadlet says "Loading source drop-in file" of it, which is no warning.
+# Any output of quadlet fails the build, so quadlet must print nothing for a valid drop-in.
 mkdir -p "$repo/images/app/rootfs/usr/share/containers/systemd/web.container.d"
 printf '[Container]\nLabel=smoke=1\n' >"$repo/images/app/rootfs/usr/share/containers/systemd/web.container.d/50-smoke.conf"
 printf 'image: app\nhostname: one.example.com\n' >"$repo/hosts/one/host.yml"
@@ -217,5 +217,15 @@ fails "an update time that is no calendar value" "update: Failed to parse calend
 
 printf 'quadlet:\n  Container: ["Bogus=1"]\n' >>"$repo/images/app/apps/web.yml"
 fails "a raw quadlet key that quadlet rejects" "unsupported key 'Bogus'"
+
+printf 'quadlet:\n  Service: ["Memroy=1"]\n' >>"$repo/images/app/apps/web.yml"
+fails "a raw Service key that systemd ignores" "Unknown key 'Memroy'"
+
+printf 'quadlet:\n  Unit: ["Requires=smoke-missing.service"]\n' >>"$repo/images/app/apps/web.yml"
+if ! build; then
+	tail -n 40 "$tmp/log" "$tmp/report" >&2
+	fail "an app that requires a unit missing from the image does not build"
+fi
+echo "build-smoke: ok, an app may require a unit missing from the image"
 
 echo "build-smoke: passed in $((SECONDS - start)) s"

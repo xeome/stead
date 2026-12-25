@@ -126,12 +126,34 @@ An empty quoted word in `command` SHALL fail, because quadlet cuts the command o
 - **WHEN** line 3 of `images/web/apps/a.yml` is `command: "run a \_"`
 - **THEN** stead prints `images/web/apps/a.yml:3: command: want no NUL or U+0080, and no white space other than a space or tab, such as a no-break space, at the start or end` and exits 1
 
+### Requirement: Memory sizes
+`memory` SHALL be a size that Podman reads: a number, whole or with a fraction, and an optional unit in either case, such as `256M`, `256mb`, `.5g` or plain bytes. Any other value SHALL fail. A size from 1 byte to under 1 MiB SHALL fail, because a number without a unit is in bytes. A size that comes to 0 SHALL pass and sets no limit.
+
+#### Scenario: Memory that podman cannot read
+- **WHEN** line 2 of `images/web/apps/a.yml` is `memory: lots`
+- **THEN** stead prints `images/web/apps/a.yml:2: memory: want a size such as 256M, not "lots"` and exits 1
+
+#### Scenario: Memory under 1 MiB
+- **WHEN** line 2 of `images/web/apps/a.yml` is `memory: 256`
+- **THEN** stead prints `images/web/apps/a.yml:2: memory: "256" is under 1 MiB; a number without a unit is in bytes, so write 256M for 256 MiB` and exits 1
+
+#### Scenario: Memory sizes that podman reads
+- **WHEN** an app sets `memory: 256mb`, another `memory: 268435456` and a third `memory: 0`
+- **THEN** `stead check` exits 0
+
 ### Requirement: User
 `user` SHALL be a user name or number, with an optional `:` and group name or number, such as `0`, `postgres` or `1000:1000`, with or without YAML quotes. A name SHALL hold only letters, digits, `_`, `.` and `-`, and SHALL NOT start with `.` or `-`. Any other value, an empty one included, SHALL fail.
 
 #### Scenario: User that is not a name or number
 - **WHEN** line 3 of `images/web/apps/a.yml` is `user: 1000 1000`
 - **THEN** stead prints `images/web/apps/a.yml:3: user: want a name or number, with an optional :group, not "1000 1000"` and exits 1
+
+### Requirement: Highest user number
+A user or group number above 65535 in `user` SHALL fail, because Podman gives a container at most 65536 IDs. With `host_root: true` every number SHALL pass, because the container then runs with the host's own IDs.
+
+#### Scenario: User number above 65535
+- **WHEN** line 2 of `images/web/apps/a.yml` is `user: 70000`, and the app does not set `host_root`
+- **THEN** stead prints `images/web/apps/a.yml:2: user: want a number of at most 65535, because podman gives a container at most 65536 IDs, not "70000"` and exits 1
 
 ### Requirement: Added capabilities
 Each `cap_add` entry SHALL be `ALL` or the name of a capability in capabilities(7), in capitals, with or without `CAP_`. Any other entry, a null one included, SHALL fail at its line.
@@ -154,6 +176,17 @@ Each `tmpfs` entry SHALL be an absolute container path with optional `:options`,
 #### Scenario: Empty tmpfs entry
 - **WHEN** a `tmpfs` entry on line 21 of `images/db/apps/forum.yml` is a bare `-`
 - **THEN** stead prints `images/db/apps/forum.yml:21: tmpfs: the entry is empty` and exits 1
+
+### Requirement: Tmpfs targets
+A `tmpfs` path SHALL NOT be the target of a volume or of a `secrets` file entry of the same container, with or without a slash at its end. Podman does not start a container with a volume and a tmpfs on one path, and an empty tmpfs hides a secret.
+
+#### Scenario: Tmpfs on a volume's path
+- **WHEN** `images/web/apps/a.yml` has the volume `data:/data` and, on line 6, the `tmpfs` entry `/data`
+- **THEN** stead prints `images/web/apps/a.yml:6: tmpfs: /data is also the target of data:/data` and exits 1
+
+#### Scenario: Tmpfs on a file secret's path
+- **WHEN** `images/web/apps/site.yml` has the `secrets` entry `site/KEY:/run/key` and, on line 20, the `tmpfs` entry `/run/key:mode=700`
+- **THEN** stead prints `images/web/apps/site.yml:20: tmpfs: /run/key is also the target of site/KEY:/run/key` and exits 1
 
 ### Requirement: Raw quadlet lines
 `quadlet` SHALL map `Unit`, `Container` or `Service` to a list of raw `Key=value` lines. A line SHALL fail when stead writes its key, with or without spaces around the `=`, except the keys the next requirements name. The list keys `After`, `Requires`, `EnvironmentFile`, `DropCapability`, `PodmanArgs` and `Secret` only add, so each SHALL fail when empty, which clears it. A line that holds a line break or ends in a backslash SHALL fail, because systemd joins it to the next line.

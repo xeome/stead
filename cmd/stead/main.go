@@ -297,7 +297,17 @@ func editSecret(fs *flag.FlagSet, args []string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return secrets.Edit(append([]string{h.SSHHostKey}, r.EditorKeys...), filepath.Join(dir, name+".env.sops"))
+	file := filepath.Join(dir, name+".env.sops")
+	_, before := os.Stat(file)
+	if err := secrets.Edit(append([]string{h.SSHHostKey}, r.EditorKeys...), file); err != nil {
+		return err
+	}
+	_, after := os.Stat(file)
+	created := errors.Is(before, os.ErrNotExist) && after == nil
+	if img := r.Images[h.Image]; created && img != nil && img.OK && name != "registry" && !img.ListsSecret(name) {
+		fmt.Printf("%s: no app or plugin of %s uses it yet\n", file, host)
+	}
+	return nil
 }
 
 func load(src, dir string) (*repo.Repo, bool) {

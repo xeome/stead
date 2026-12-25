@@ -292,7 +292,8 @@ func build(img *repo.Image, pin func(string) (string, error)) *builder {
 		var urls []probe
 		if a.Pod {
 			b.name(a.Name+"-infra", who+"'s infra container")
-			pod := append([]string{"PodName=" + a.Name, "UserNS=auto"}, outside...)
+			// The size that Podman gives a pod by itself, 1024, leaves out a user such as nobody, 65534.
+			pod := append([]string{"PodName=" + a.Name, "UserNS=auto:size=65536"}, outside...)
 			b.unit(a.Name+".pod", who, unitText(section{"Pod", pod},
 				section{"Service", service}, section{"Install", install}))
 			services, install = []string{a.Name + "-pod.service"}, nil // the pod's service starts its members

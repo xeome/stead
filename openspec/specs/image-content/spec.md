@@ -65,11 +65,19 @@ With autostart a container unit and a pod unit SHALL hold `Restart=always`, and 
 - **THEN** `forum.pod` holds `Restart=on-failure` and no `[Install]` section
 
 ### Requirement: Pod units
-A pod app `<app>` SHALL become `<app>.pod` with `PodName=<app>` and `UserNS=auto`, and one `<app>-<name>.container` per member with `ContainerName=<app>-<name>` and `Pod=<app>.pod`. The pod unit SHALL hold the `Network=` and `PublishPort=` lines, the `[Install]` section, and in its service the lines every container unit's service holds, because each member stops with the pod's service. A member unit SHALL hold no `Network=`, `PublishPort=` or `UserNS=` line and no `[Install]` section.
+A pod app `<app>` SHALL become `<app>.pod` with `PodName=<app>`, and one `<app>-<name>.container` per member with `ContainerName=<app>-<name>` and `Pod=<app>.pod`. The pod unit SHALL hold the `Network=` and `PublishPort=` lines, the `[Install]` section, and in its service the lines every container unit's service holds, because each member stops with the pod's service. A member unit SHALL hold no `Network=`, `PublishPort=` or `UserNS=` line and no `[Install]` section.
 
 #### Scenario: Pod app becomes a pod unit and member units
 - **WHEN** image `db` holds pod app `forum` with `host_port: 8080`, `port: 3000`, `network: own` and members `app` and `db`
 - **THEN** `forum.pod` holds `Network=forum.network`, `PublishPort=127.0.0.1:8080:3000` and in its service `LockPersonality=true`, `RestrictRealtime=true` and `RestrictSUIDSGID=true`, and `forum-app.container` holds `ContainerName=forum-app` and `Pod=forum.pod`
+
+### Requirement: User IDs of a pod
+A pod unit SHALL hold `UserNS=auto:size=65536`, because Podman gives a pod 1024 user IDs without a size, and a member that runs as a higher user, such as `nobody` with 65534, does not start.
+
+#### Scenario: Pod gets 65536 user IDs
+- **WHEN** image `db` holds pod app `forum` and image `web` holds single-container app `y`
+- **THEN** `forum.pod` holds `UserNS=auto:size=65536`, and `y.container` holds `UserNS=auto`
+
 ### Requirement: Unit names
 Two units of one image SHALL NOT take the same systemd service name or Podman container name. A container takes its `ContainerName`, a pod takes `<app>-pod` and, for its infra container, `<app>-infra`, and a network takes `<name>-network`. `stead check` SHALL report a clash at the image's folder, naming both units.
 
