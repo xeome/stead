@@ -124,7 +124,7 @@ Where two levels hold the same path, the shared build SHALL enable, verify and r
 - **THEN** the shared build neither enables nor verifies `hello.service`, and stead prints `web: hello.service off: masked in image web rootfs/`
 
 ### Requirement: Masked units
-A `rootfs/` masks a unit with a symlink to `/dev/null` that has the unit's name, in `/etc/systemd/system`, or in `/usr/lib/systemd/system` when the first folder holds no file of that name. The shared build SHALL NOT enable, disable or, unless it is made from an app, verify a unit that its levels mask, stead's own units included, because systemd refuses a masked unit. It SHALL report the unit as off, once, with the reason `masked in layer <name> rootfs/` or `masked in image <name> rootfs/`.
+A `rootfs/` masks a unit with a symlink to `/dev/null` that has the unit's name, in `/etc/systemd/system`, or in `/usr/lib/systemd/system` when the first folder holds no file of that name. The shared build SHALL NOT enable, disable or, unless it is made by quadlet, verify a unit that its levels mask, stead's own units included, because systemd refuses a masked unit. It SHALL report the unit as off, once, with the reason `masked in layer <name> rootfs/` or `masked in image <name> rootfs/`.
 
 #### Scenario: Unit masked through /etc
 - **WHEN** layer `base` of image `web` holds `rootfs/usr/lib/systemd/system/hello.service` with an `[Install]` section, and `images/web/rootfs/etc/systemd/system/hello.service` is a symlink to `/dev/null`
@@ -139,7 +139,7 @@ A `rootfs/` masks a unit with a symlink to `/dev/null` that has the unit's name,
 - **THEN** the shared build does not verify `sshd.service`, and passes
 
 ### Requirement: Masked units of a host
-A host build SHALL NOT enable or, unless it is made from an app, verify a unit that the host's `rootfs/` masks, and SHALL report it as off with the reason `masked in host rootfs/`.
+A host build SHALL NOT enable or, unless it is made by quadlet, verify a unit that the host's `rootfs/` masks, and SHALL report it as off with the reason `masked in host rootfs/`.
 
 #### Scenario: Host masks a unit
 - **WHEN** host `db1` holds `rootfs/usr/lib/systemd/system/hello.service` with an `[Install]` section, and `rootfs/etc/systemd/system/hello.service` and `rootfs/etc/systemd/system/sshd.service` as symlinks to `/dev/null`
@@ -160,7 +160,7 @@ The shared build SHALL give `data_root` and everything below it the SELinux labe
 - **THEN** the shared build runs `semanage fcontext -a -t container_file_t '/var/lib/appdata(/.*)?'`
 
 ### Requirement: Quadlet check
-After the last level the shared build SHALL run `/usr/libexec/podman/quadlet`, and SHALL fail when it exits non-zero or prints a warning about a unit. A host build SHALL run the same check, and the check of the next requirement, when the host's `rootfs/` holds a file in `/usr/share/containers/systemd` or `/etc/containers/systemd`.
+After the last level the shared build SHALL run `/usr/libexec/podman/quadlet`, and SHALL fail when it exits non-zero or prints a warning about a unit. A host build SHALL run the same check, and the check of the next requirement, when the host's `rootfs/` holds a file in `/usr/share/containers/systemd` or `/etc/containers/systemd`, or in a `*.service.d` folder of `/etc/systemd/system` or `/usr/lib/systemd/system`.
 
 #### Scenario: Raw quadlet key that quadlet rejects
 - **WHEN** an app of image `web` has the raw `Container` line `Bogus=1`, and quadlet exits 1 with `unsupported key 'Bogus' in group 'Container'`
@@ -178,7 +178,7 @@ The build SHALL run `systemd-analyze verify` on the services that quadlet makes,
 - **THEN** the shared build passes
 
 ### Requirement: Unit verification
-The shared build SHALL fail when `systemd-analyze verify` prints anything for one of stead's units, for a unit file of a `rootfs/`, or for a unit that a drop-in folder of either extends. A template unit SHALL be verified as its instance `x`. A unit that is a symlink, or that a `rootfs/` masks, SHALL NOT be verified, unless it is a service made from an app. A host build SHALL verify the units of the host's `rootfs/` the same way.
+The shared build SHALL fail when `systemd-analyze verify` prints anything for one of stead's units, for a unit file of a `rootfs/`, or for a unit that a drop-in folder of either extends. A template unit SHALL be verified as its instance `x`. A unit that is a symlink, or that a `rootfs/` masks, SHALL NOT be verified, unless it is a service made by quadlet. For such a service only `Unknown key` and `Unknown section` fail. A host build SHALL verify the units of the host's `rootfs/` the same way.
 
 #### Scenario: Masked unit is not verified
 - **WHEN** layer `base` holds `rootfs/usr/lib/systemd/system/boot.automount` as a symlink to `/dev/null`, and `hello.service` beside it as a file
@@ -189,11 +189,15 @@ The shared build SHALL fail when `systemd-analyze verify` prints anything for on
 - **THEN** the build of `db1` fails and prints that line
 
 ### Requirement: Drop-in without a unit file
-A unit that a drop-in folder extends SHALL be verified only when the image holds a unit file for it, because `systemd-analyze verify` does not find a unit that a generator makes at boot. It SHALL NOT be verified when it is masked in the image, whoever masked it, because verify fails on a masked unit and the drop-in has no effect. The exception is a service made from an app: it is verified with its drop-ins, masked or not, but in a host build only when the host's `rootfs/` holds quadlets.
+A unit that a drop-in folder extends SHALL be verified only when the image holds a unit file for it, because `systemd-analyze verify` does not find a unit that a generator makes at boot. It SHALL NOT be verified when anything masks it in the image, because verify fails on a masked unit. A service made by quadlet is verified with its drop-ins, masked or not, but in a host build only when the host's `rootfs/` holds quadlets or a drop-in for a service.
 
 #### Scenario: Drop-in for a unit that a generator makes
 - **WHEN** image `web` holds `rootfs/etc/systemd/system/y.service.d/limits.conf` and `rootfs/etc/systemd/system/sshd.service.d/limits.conf`, and the image holds a unit file for `sshd.service` and none for `y.service`, the service of app `y`
-- **THEN** the shared build verifies `sshd.service` by its name, checks the drop-in of `y.service` with the services made from apps, and passes
+- **THEN** the shared build verifies `sshd.service` by its name, checks the drop-in of `y.service` with the services made by quadlet, and passes
+
+#### Scenario: Misspelt key in a host's drop-in for an app's service
+- **WHEN** the only file in `rootfs/` of host `web1` is `etc/systemd/system/y.service.d/50.conf` with the line `MemoryMx=1G` under `[Service]`, and `y` is an app of its image
+- **THEN** the build of `web1` fails and prints a line that holds `Unknown key 'MemoryMx' in section [Service], ignoring.`
 
 #### Scenario: Drop-in for a unit that the image masks
 - **WHEN** layer `base` holds `rootfs/usr/lib/systemd/system/boot.automount.d/50.conf` and `rootfs/usr/lib/systemd/system/sshd.service.d/limits.conf`, and no `rootfs/` holds a file for `boot.automount` itself
@@ -226,7 +230,7 @@ The last steps of the shared build SHALL be `bootc container lint` and then `rpm
 - **THEN** the shared build fails
 
 ### Requirement: Source tree
-When the repo's folder is a git tree with no changed and no untracked file, stead SHALL build from the files of the `HEAD` commit, so that a file that git ignores is in no image, and SHALL label every image `org.opencontainers.image.revision=<commit>`. Otherwise stead SHALL build from the working tree, set no revision label, and print one line to stderr that says the images carry no revision and `stead push` refuses them.
+When the repo's folder is a git tree with no changed and no untracked file, stead SHALL build from the files of the `HEAD` commit, so that a file that git ignores is in no image, and SHALL label every image `org.opencontainers.image.revision=<commit>`. Otherwise stead SHALL build from the working tree, set no revision label, and print one line to stderr that says the images carry no revision and `stead push` refuses them. When Git cannot read the folder, Git's error SHALL come first.
 
 #### Scenario: Clean tree builds from the commit
 - **WHEN** the repo is committed with nothing changed, and `.gitignore` names `local.conf`, which exists as `images/web/rootfs/etc/local.conf`
@@ -235,6 +239,21 @@ When the repo's folder is a git tree with no changed and no untracked file, stea
 #### Scenario: Untracked file makes the build unlabelled
 - **WHEN** the repo is committed and then gets the untracked file `images/web/rootfs/etc/issue`
 - **THEN** stead prints one line to stderr that says the images carry no revision and `stead push` refuses them, the shared image holds `/etc/issue`, and no image carries a revision label
+
+#### Scenario: Folder that Git refuses
+- **WHEN** the repo's folder belongs to another user, so `git status` fails with `fatal: detected dubious ownership in repository`
+- **THEN** stead prints that error to stderr, then `stead: git cannot read this folder: building the working tree, so the images carry no revision and stead push refuses them`, and builds
+
+### Requirement: Stopped build
+When stead gets SIGINT, SIGTERM or SIGHUP during `stead build` or the build part of `stead install`, it SHALL end the running podman and wait for it, build no other image, remove every temporary folder that it made and exit 1. It SHALL kill a podman that does not end within 5 seconds, and another signal SHALL NOT end the wait. Images that were finished SHALL stay.
+
+#### Scenario: SIGTERM to stead alone
+- **WHEN** `stead build web` builds the image of host `web1`, and only stead gets SIGTERM
+- **THEN** podman ends, stead builds no image of host `web1-test`, leaves no folder of its own in `$TMPDIR` and exits 1
+
+#### Scenario: Install stopped while it builds
+- **WHEN** stead gets SIGTERM while `stead install web1` builds the image of `web1`
+- **THEN** stead pushes nothing, leaves no folder of its own in `$TMPDIR` and exits 1
 
 ### Requirement: CLI labels
 Every image SHALL carry the labels `stead.cli.revision` and `stead.cli.modified`: the commit that the CLI was built from, and `true` when its tree had a change. A CLI whose build sets `main.commit` SHALL report that commit and `false`. A CLI that knows no commit SHALL report `unknown` and `true`.

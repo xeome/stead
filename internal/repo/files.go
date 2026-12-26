@@ -181,6 +181,7 @@ func RegistryHost(part string) bool {
 	return strings.ContainsAny(part, ".:") || part == "localhost"
 }
 
+// Registry splits an image address into its registry and the rest. The registry has its
 // port kept, which is the key bootc looks up in auth.json.
 func Registry(ref string) (registry, rest string) {
 	if first, rest, ok := strings.Cut(ref, "/"); ok && RegistryHost(first) {

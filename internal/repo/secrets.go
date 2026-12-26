@@ -2,6 +2,7 @@ package repo
 
 import (
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -131,40 +132,53 @@ func (c *checker) recipients(h *Host, editors []string) {
 	}
 }
 
+type listedSecret struct {
+	by        string
+	file, key string // key is empty when the whole file is listed
+}
+
+func (img *Image) listedSecrets() iter.Seq[listedSecret] {
+	return func(yield func(listedSecret) bool) {
+		for _, a := range img.Apps {
+			for _, c := range a.Containers {
+				for _, entry := range c.Secrets {
+					file, key, _, _ := FileSecret(entry)
+					if !yield(listedSecret{"app " + a.Name, file, key}) {
+						return
+					}
+				}
+			}
+		}
+		for _, u := range img.Plugins {
+			if !u.On {
+				continue
+			}
+			for _, name := range u.Secrets {
+				if !yield(listedSecret{"plugin " + u.Name, name, ""}) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func (c *checker) hostSecrets(h *Host, img *Image, rel string) {
 	have := map[string]*Secret{}
 	for _, s := range h.Secrets {
 		have[s.Name] = s
 	}
 	told := map[string]bool{}
-	for _, a := range img.Apps {
-		for _, ct := range a.Containers {
-			for _, n := range ct.Secrets {
-				file, key, _, isFile := FileSecret(n)
-				f := file + ".env.sops"
-				switch {
-				case have[f] == nil:
-					if !told[f] {
-						told[f] = true
-						c.fail(rel, 0, "secrets/%s: missing, app %s lists secret %s", f, a.Name, file)
-					}
-				case isFile && !slices.Contains(have[f].keys, key) && !told[file+"/"+key]:
-					told[file+"/"+key] = true
-					c.fail(rel, 0, "secrets/%s: %s: missing, app %s lists secret %s/%s", f, key, a.Name, file, key)
-				}
-			}
-		}
-	}
-	for _, u := range img.Plugins {
-		if !u.On {
-			continue
-		}
-		for _, n := range u.Secrets {
-			f := n + ".env.sops"
-			if have[f] == nil && !told[f] {
+	for s := range img.listedSecrets() {
+		f := s.file + ".env.sops"
+		switch {
+		case have[f] == nil:
+			if !told[f] {
 				told[f] = true
-				c.fail(rel, 0, "secrets/%s: missing, plugin %s lists secret %s", f, u.Name, n)
+				c.fail(rel, 0, "secrets/%s: missing, %s lists secret %s", f, s.by, s.file)
 			}
+		case s.key != "" && !slices.Contains(have[f].keys, s.key) && !told[s.file+"/"+s.key]:
+			told[s.file+"/"+s.key] = true
+			c.fail(rel, 0, "secrets/%s: %s: missing, %s lists secret %s/%s", f, s.key, s.by, s.file, s.key)
 		}
 	}
 	if img.Public {

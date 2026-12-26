@@ -171,8 +171,9 @@ func switched(report []hostfiles.Unit, masked map[string]string, level func(mask
 // systemd-analyze exits 0 on a warning such as an unknown key, so
 // any output fails. A drop-in target with no unit file in the image is left
 // out, because verify does not find a unit that a generator makes at boot;
-// quadletCheck covers an app's service, in a host build only when the host's
-// rootfs/ holds quadlets. A masked unit is left out, because verify fails on it.
+// quadletCheck covers a service made by quadlet, in a host build only when the
+// host's rootfs/ holds quadlets or a drop-in for a service. A masked unit is
+// left out, because verify fails on it.
 // is-enabled exits 1 for a disabled unit too, so only what it prints tells a mask.
 // ponytail: a drop-in for a unit type (service.d) or a name prefix (foo-.service.d) is not verified.
 func verifyCheck(files []string, masked map[string]string) []string {
@@ -226,6 +227,8 @@ func varCheck(paths []string) []string {
 	return append(out, "PATHS")
 }
 
+// Its own temp folders, and those of Host, are beside dir, so a caller that
+// removes the parent of dir after a signal removes them too.
 func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hostfiles.Unit, error) {
 	registry, _ := repo.Registry(img.Address)
 	s := hostfiles.Settings{Update: img.Update, Registry: registry}
@@ -240,7 +243,7 @@ func Shared(dir string, img *repo.Image, levels []render.Level, l Labels) ([]hos
 	}
 	slices.Sort(s.SecretFiles)
 	s.SecretFiles = slices.Compact(s.SecretFiles)
-	scratch, err := os.MkdirTemp("", "stead-hostfiles")
+	scratch, err := os.MkdirTemp(filepath.Dir(dir), "hostfiles")
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +338,8 @@ func Host(dir, base string, img *repo.Image, tree render.Tree, l Labels) ([]host
 		checks = append(checks, "systemctl enable "+words(enable))
 	}
 	if slices.ContainsFunc(paths, func(p string) bool {
-		return strings.HasPrefix(p, quadletDirs[0]) || strings.HasPrefix(p, quadletDirs[1])
+		dropIn := slices.Contains(unitDirs, path.Dir(path.Dir(p))) && strings.HasSuffix(path.Dir(p), ".service.d")
+		return dropIn || strings.HasPrefix(p, quadletDirs[0]) || strings.HasPrefix(p, quadletDirs[1])
 	}) {
 		checks = append(checks, quadletCheck...)
 	}
@@ -354,7 +358,7 @@ func Host(dir, base string, img *repo.Image, tree render.Tree, l Labels) ([]host
 }
 
 func archive(t render.Tree, dst string) error {
-	scratch, err := os.MkdirTemp("", "stead-tree")
+	scratch, err := os.MkdirTemp(filepath.Dir(filepath.Dir(dst)), "tree")
 	if err != nil {
 		return err
 	}
@@ -405,8 +409,10 @@ func tarDir(src, dst string) error {
 	return errors.Join(err, w.Close(), f.Close())
 }
 
-func Pin(ref string) (string, error) {
-	out, err := exec.Command("skopeo", "inspect", "--no-tags", "--format", "{{.Digest}}", "docker://"+ref).Output()
+func Pin(ref string) (string, error) { return PinWith(exec.Command, ref) }
+
+func PinWith(command func(name string, args ...string) *exec.Cmd, ref string) (string, error) {
+	out, err := command("skopeo", "inspect", "--no-tags", "--format", "{{.Digest}}", "docker://"+ref).Output()
 	if err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}

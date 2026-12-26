@@ -154,7 +154,9 @@ func pushHost(host, tag, branch, tip string) (digest, why string) {
 	}
 	f.Close()
 	defer os.Remove(f.Name())
-	if err := podman("push", "--digestfile", f.Name(), img.ID, tag); err != nil {
+	push := exec.Command("podman", "push", "--digestfile", f.Name(), img.ID, tag)
+	push.Stdout, push.Stderr = os.Stderr, os.Stderr // stdout is for stead's report
+	if err := push.Run(); err != nil {
 		return "", "podman push: " + err.Error()
 	}
 	b, err := os.ReadFile(f.Name())

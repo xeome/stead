@@ -187,6 +187,7 @@ To get a message when a boot check or the updater fails, put an executable scrip
 
 - Secrets in an image are encrypted, but the image holds everything else in plain text: app configs, env files, and the host names, which are the image tags. With `public: true`, anyone who can reach the registry can read all of that.
 - A secret is only as safe as the host's SSH host key. Old images keep old encrypted copies, so after a host key leaks, rotate the secrets themselves, not only the key.
+- A secret that an app gets as a file is also stored on the host's disk, unencrypted and readable only by root, because podman keeps it there.
 
 ## Updating app images
 

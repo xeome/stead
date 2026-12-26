@@ -666,19 +666,9 @@ func limit(ctx context.Context, n int, what string) (context.Context, context.Ca
 // A ^C at the terminal goes to stead's process
 // group, which it is not in, so that only stead stops it.
 func own(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := program(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	terminate(cmd)
 	return cmd
-}
-
-func terminate(cmd *exec.Cmd) {
-	cmd.Cancel = func() error {
-		// Set earlier, it would also fail a command that ended well while the
-		// reader of stead's stderr pauses.
-		cmd.WaitDelay = 5 * time.Second
-		return cmd.Process.Signal(syscall.SIGTERM)
-	}
 }
 
 // until runs f, and leaves it behind when ctx ends first: nothing else ends a

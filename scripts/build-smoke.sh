@@ -199,6 +199,10 @@ fails "a host unit that systemd-analyze warns about" "stead: host two: "
 podman image exists "$one" || fail "host two failed, and host one has no image"
 ! podman image exists "$two" || fail "host two failed, and its old image is still there"
 
+mkdir -p "$repo/hosts/two/rootfs/etc/systemd/system/web.service.d"
+printf '[Service]\nMemoryMx=1G\n' >"$repo/hosts/two/rootfs/etc/systemd/system/web.service.d/50.conf"
+fails "a host's drop-in with a misspelt key for an app's service" "Unknown key 'MemoryMx'"
+
 mkdir -p "$repo/hosts/two/rootfs/root"
 echo "note" >"$repo/hosts/two/rootfs/root/note"
 # Podman 5.7 fails at ADD before stead's own check. grep -F takes each line as a pattern, so either message passes.

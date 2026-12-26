@@ -82,17 +82,12 @@ type Image struct {
 }
 
 func (img *Image) ListsSecret(name string) bool {
-	for _, a := range img.Apps {
-		for _, c := range a.Containers {
-			if slices.ContainsFunc(c.Secrets, func(entry string) bool {
-				file, _, _, _ := FileSecret(entry)
-				return file == name
-			}) {
-				return true
-			}
+	for s := range img.listedSecrets() {
+		if s.file == name {
+			return true
 		}
 	}
-	return slices.ContainsFunc(img.Plugins, func(u *PluginUse) bool { return u.On && slices.Contains(u.Secrets, name) })
+	return false
 }
 
 // OK is false when the host or its image failed a check.
@@ -128,7 +123,8 @@ type hostPort struct {
 	proto string
 }
 
-// empty skips that check. The failures are not sorted.
+// wantVersion is the CLI version that stead.yml must name; empty skips that check. The
+// failures are not sorted.
 func Load(root, wantVersion string) (*Repo, []Failure) {
 	return LoadWith(root, wantVersion, plugins.Files)
 }

@@ -362,6 +362,23 @@ func TestSharedLevels(t *testing.T) {
 	})
 }
 
+// stead removes one folder when a signal ends a build, so no temp folder may be elsewhere.
+func TestTempFoldersStayBesideTheContext(t *testing.T) {
+	r := load(t, write("hosts/web1/rootfs/etc/motd", "Hello.\n"))
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing")) // a temp folder in $TMPDIR fails
+	for _, c := range []context{sharedOf(t, r, "web", clean), hostOf(t, r, "web1")} {
+		files, err := os.ReadDir(c.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if f.IsDir() {
+				t.Errorf("podman's build context holds the folder %s", f.Name())
+			}
+		}
+	}
+}
+
 func TestSharedLevelOrder(t *testing.T) {
 	r := load(t, write("images/web/Containerfile", "RUN useradd -r app"))
 	levels, fails := render.Image(r, "web", pin)
@@ -996,6 +1013,30 @@ func TestHost(t *testing.T) {
 		c := host(t, "db1", units...)
 		if _, out, code := run(t, c.script(t, 0), true, map[string]string{"quadlet": "echo bad >&2; exit 1"}); code == 0 {
 			t.Errorf("exit 0, want a failure\n%s", out)
+		}
+	})
+}
+
+func TestHostDropIn(t *testing.T) {
+	// The image has no unit file for y.service, because quadlet makes it at boot.
+	fakes := map[string]string{"quadlet": makes("y.service"), "systemctl": `[ "$*" != "list-unit-files y.service" ]`,
+		"systemd-analyze": `case $2 in */y.service) echo "/etc/systemd/system/y.service.d/50.conf:2: Unknown key 'MemoryMx' in section [Service], ignoring." >&2 ;; esac`}
+
+	t.Run("Misspelt key in a host's drop-in for an app's service", func(t *testing.T) {
+		for _, dir := range []string{"etc/systemd/system", "usr/lib/systemd/system"} {
+			c := host(t, "web1", write("hosts/web1/rootfs/"+dir+"/y.service.d/50.conf", "[Service]\nMemoryMx=1G\n"))
+			_, out, code := run(t, c.script(t, 0), true, fakes)
+			if code == 0 || !strings.Contains(out, "Unknown key 'MemoryMx' in section [Service], ignoring.") {
+				t.Errorf("%s: exit %d, want a failure with systemd's line\n%s", dir, code, out)
+			}
+		}
+	})
+
+	t.Run("a host with neither a drop-in nor quadlets", func(t *testing.T) {
+		c := host(t, "web1", write("hosts/web1/rootfs/etc/systemd/system/hello.service", install))
+		log, out, code := run(t, c.script(t, 0), true, fakes)
+		if want := []string{"systemctl enable hello.service", "systemd-analyze verify /etc/systemd/system/hello.service"}; code != 0 || !slices.Equal(log, want) {
+			t.Errorf("exit %d after %q, want a pass after %q\n%s", code, log, want, out)
 		}
 	})
 }
