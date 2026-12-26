@@ -19,5 +19,5 @@ A tag `v<version>` on a commit whose source states `<version>` SHALL publish `st
 The tag and the files of a release published after v0.2.5 SHALL NOT change. Its notes MAY change.
 
 #### Scenario: Download checked against its release
-- **WHEN** someone downloads `stead_0.2.6_linux_amd64.tar.gz` from release `v0.2.6` and runs `gh release verify-asset v0.2.6 stead_0.2.6_linux_amd64.tar.gz -R xeome/stead`
+- **WHEN** someone downloads `stead_0.2.7_linux_amd64.tar.gz` from release `v0.2.7` and runs `gh release verify-asset v0.2.7 stead_0.2.7_linux_amd64.tar.gz -R xeome/stead`
 - **THEN** the command succeeds, and it fails for an archive with other content
