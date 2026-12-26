@@ -2,6 +2,7 @@
 # When greenboot gives up, it leaves boot_counter at 0. Then GRUB starts the
 # second boot entry at every boot: the old image after an update, or the
 # firmware menu on a host with one image.
+# Delete this and its drop-in once Fedora ships the fix for greenboot-rs/issues/263.
 # At the shutdown of a healthy host an automatic /boot can no longer be read.
 [ "$SERVICE_RESULT" != success ] || exit 0
 # This read also mounts an automatic /boot, which the remount needs.
