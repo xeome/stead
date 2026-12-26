@@ -13,7 +13,7 @@ stead turns a git repo of YAML files into bootable host images. Each host runs [
 - **One image per host.** `stead build` builds one shared image per image and a thin image per host on top of it. The app images are pinned by digest, so a host gets exactly what was built.
 - **Secrets are encrypted to each host.** Secrets are [sops](https://github.com/getsops/sops) files, encrypted to the host's SSH host key and your own age key. The host decrypts them at boot.
 - **Only the release branch ships.** `stead push` refuses an image that was not built from the tip of the release branch on origin. Only a host marked `test_host: true` skips this check.
-- **Hosts update themselves.** At the update time you set, a host downloads its new image and reboots into it. [greenboot](https://github.com/fedora-iot/greenboot-rs) checks the apps after the reboot. When that check fails, the host goes back to its old image and does not apply the new one again. A new kernel that does not start at all [does not go back yet](https://github.com/fedora-iot/greenboot-rs/issues/232).
+- **Hosts update themselves.** At the update time you set, a host downloads its new image and reboots into it. [greenboot](https://github.com/fedora-iot/greenboot-rs) checks the apps after the reboot. When the new image fails that check as an update, the host goes back to its old image and does not apply the new one again. A new kernel that does not start at all [does not go back yet](https://github.com/fedora-iot/greenboot-rs/issues/232).
 - **CI does the routine work.** A GitHub Action checks, builds and pushes on a schedule, and scans the images for known-exploited vulnerabilities.
 
 ## Requirements
@@ -114,7 +114,7 @@ stead vm run --host-key web1-test="$HOME/web1-test.key" web1-test -- ./tests/smo
 
 | Variable | Use |
 | --- | --- |
-| `STEAD_VM_SSH_CONFIG` | An ssh config in which each host's folder name is its VM: `ssh -F "$STEAD_VM_SSH_CONFIG" web1-test systemctl is-active greenboot-healthcheck.service` |
+| `STEAD_VM_SSH_CONFIG` | An ssh config in which each host's folder name is its VM: `ssh -F "$STEAD_VM_SSH_CONFIG" web1-test systemctl is-active web.service` |
 | `STEAD_VM_REGISTRY` | A local registry, which the VMs pull their host images from. To test an update, push a second image there and start `stead-update.service` on the VM: `podman push --tls-verify=false <image> "$STEAD_VM_REGISTRY/stead/web:web1-test"` |
 
 SSH reaches the VM through the network card `enp0s2`, which gets 10.0.2.15 by DHCP. So a host with fixed network settings must leave that card on DHCP. `--qemu-args` adds other cards. For example, these join two VMs in a network of their own, with a different `mac` for each VM:
@@ -161,6 +161,51 @@ Every change reaches a host as a new image and a reboot, including a one-line co
 
 Today, every host of an image updates at the same `update` time. stead doesn't stagger hosts yet, so give hosts that must not reboot together different images, or leave `update` unset and roll out by hand.
 
+### What the boot check covers
+
+After each boot, greenboot checks that the apps and the units of plugins with `check` are up. What a failure does depends on whether the host is trying an update:
+
+- **The first boots of a new image.** The host tries the image up to four times, then goes back to the old image. The first failed try already lists the image in `/var/lib/stead/bad-digests`, and it stays listed when a later try passes.
+- **Any other boot, including the first one after an install.** There is no update to undo, so the host stays up and sends one `warning` [alert](#get-alerts). An alert script that reacts only to `red` misses it.
+
+An app or a plugin with `rollback: false` never undoes an update. When it fails, the host only sends a `warning`.
+
+After a boot that tried an update, an active `greenboot-healthcheck.service` and the GREEN message at login prove that the apps with rollback came up. After any other boot they say nothing about the apps. To test an app, ask for its own unit, such as `systemctl is-active web.service`.
+
+### Require more than the apps
+
+The boot check does not test logins, SSH or the network, because hosts are reached in different ways. There are two ways to require more before an update counts as good.
+
+To require a unit, list it in a plugin. It acts like an app: a failure undoes an update, and sends an alert on any other boot. Put this in the plugin:
+
+```text
+# plugins/remote-login/plugin.yml
+check: [sshd.service]
+```
+
+Then turn the plugin on by adding these lines to the image's `image.yml`. If the file already has `plugins:`, add only the last line, below it:
+
+```text
+# images/web/image.yml
+plugins:
+  remote-login: {}
+```
+
+The build enables the unit, so the image must hold it. The same works for `tailscaled.service` once the image installs Tailscale.
+
+To require anything else, add an executable script. This one runs after the check of the apps. It fails an update when `/run/nologin` still keeps users other than root from logging in five minutes after the script starts:
+
+```text
+#!/bin/bash
+# images/web/rootfs/usr/lib/greenboot/check/required.d/60-login.sh
+/usr/libexec/stead/settled && exit 0
+timeout 300 bash -c 'while [ -e /run/nologin ]; do sleep 2; done' && exit 0
+echo "users other than root still cannot log in: /run/nologin exists" >&2
+exit 1
+```
+
+`settled` exits 0 only when the host is surely not trying an update. Without that line, a failure on a normal boot also reboots the host up to three times.
+
 ### When a host went back or stayed on its old image
 
 Run these as root on the host:
@@ -169,7 +214,7 @@ Run these as root on the host:
 bootc status                                    # the image that runs now
 journalctl -u greenboot-healthcheck.service     # the boot checks of each boot, and which one failed
 journalctl -u stead-update.service              # what the updater did, and why it did not apply an image
-cat /var/lib/stead/bad-digests                  # the images that failed their boot checks on this host
+cat /var/lib/stead/bad-digests                  # the images that failed their boot checks as an update on this host
 ```
 
 The updater skips every image in `bad-digests`. If the image was not at fault, remove its line, then start the update by hand:
@@ -181,7 +226,9 @@ systemctl start --no-block stead-update
 
 Without `--no-block` the command ends with an error, because the reboot into the new image stops it.
 
-To get a message when a boot check or the updater fails, put an executable script in `rootfs/usr/lib/stead/alert.d/` of a layer, an image or a host. The host runs it with two arguments, `red` or `warning` and a title, and with the last log lines on stdin. See [host-files](openspec/specs/host-files/spec.md) for the details.
+### Get alerts
+
+To get a message when a boot check or the updater fails, put an executable script in `rootfs/usr/lib/stead/alert.d/` of a layer, an image or a host. The host runs it with two arguments, `red` or `warning` and a title, and with the failures or the last log lines on stdin. It gets `red` when an update or a required script of your own fails the boot check. It gets `warning` when an app or a plugin's unit fails with no update to undo or with `rollback: false`, and when the updater fails. See [host-files](openspec/specs/host-files/spec.md) for the details.
 
 ## Security
 

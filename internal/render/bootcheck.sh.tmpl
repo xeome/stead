@@ -37,4 +37,8 @@ unhealthy=$(
 [ -z "$failed" ] && exit 0
 {{if .Wanted}}printf %s "$failed" | /usr/libexec/stead/alert warning 'Apps failed their boot check'
 {{else}}printf %s "$failed" >&2
+if /usr/libexec/stead/settled; then
+	printf %s "$failed" | /usr/libexec/stead/alert warning "$(uname -n): apps failed their boot check, and there is no update to undo"
+	exit 0
+fi
 {{end}}exit 1

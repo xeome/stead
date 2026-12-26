@@ -2,6 +2,7 @@ package render_test
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"os"
 	"os/exec"
@@ -25,6 +26,9 @@ type fake struct {
 	restarted string
 	code      string
 	curlTakes int
+	settled   string
+	noHelper  bool
+	alertFail bool
 }
 
 type result struct {
@@ -47,6 +51,7 @@ func bootCheck(t *testing.T, tree render.Tree, p string, f fake) result {
 		t.Fatalf("%s calls %s %d times, want once:\n%s", p, alert, n, e.Data)
 	}
 	e.Data = bytes.ReplaceAll(e.Data, []byte(alert+" "), []byte(filepath.Join(bin, "alert")+" "))
+	e.Data = bytes.ReplaceAll(e.Data, []byte("/usr/libexec/stead/settled"), []byte(filepath.Join(bin, "settled")))
 	tree[p] = e
 	if err := render.Write(tree, out); err != nil {
 		t.Fatal(err)
@@ -63,8 +68,12 @@ for url; do [ "$prev" = -m ] && m=$url; [ "$url" = -k ] && k=1; prev=$url; done
 [ -n "$k" ] || { printf 000; exit 60; }
 t=$FAKE_CURL_TAKES; [ "$t" -gt "$m" ] && t=$m
 echo "$t" >> "$FAKE_DIR/clock"; printf '%s\n' "$url" >> "$FAKE_DIR/urls"; printf %s "$FAKE_CODE"`,
-		"alert": `printf '%s\n' "$*" > "$FAKE_DIR/alert-args"; cat > "$FAKE_DIR/alert-in"`,
+		"alert":   `printf '%s\n' "$*" >> "$FAKE_DIR/alert-args"; cat >> "$FAKE_DIR/alert-in"; exit "$FAKE_ALERT_EXIT"`,
+		"settled": cmp.Or(f.settled, "exit 1"),
 	} {
+		if name == "settled" && f.noHelper {
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +81,10 @@ echo "$t" >> "$FAKE_DIR/clock"; printf '%s\n' "$url" >> "$FAKE_DIR/urls"; printf
 	cmd := exec.Command(filepath.Join(out, p))
 	cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "FAKE_DIR=" + bin,
 		"FAKE_INACTIVE=" + f.inactive, "FAKE_RESTARTED=" + f.restarted, "FAKE_CODE=" + f.code,
-		"FAKE_CURL_TAKES=" + strconv.Itoa(f.curlTakes)}
+		"FAKE_CURL_TAKES=" + strconv.Itoa(f.curlTakes), "FAKE_ALERT_EXIT=0"}
+	if f.alertFail {
+		cmd.Env = append(cmd.Env, "FAKE_ALERT_EXIT=1")
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	var r result
@@ -282,4 +294,40 @@ func TestBootCheck(t *testing.T) {
 			t.Errorf("exit %d, curl got %q, stderr %q; want exit 0 and the one URL %q", r.exit, r.urls, r.stderr, url)
 		}
 	})
+}
+
+func TestRequiredWithoutUpdate(t *testing.T) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "forum-db.service is not active"
+	alert := "warning " + hostname + ": apps failed their boot check, and there is no update to undo"
+	for _, tc := range []struct {
+		name      string
+		f         fake
+		wantExit  int
+		wantAlert string
+	}{
+		{"Failed app without an update alerts and passes", fake{settled: "exit 0"}, 0, alert},
+		{"alert that fails", fake{settled: "exit 0", alertFail: true}, 0, alert},
+		{"while an update is tried", fake{settled: "exit 1"}, 1, ""},
+		{"missing helper", fake{noHelper: true}, 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.f.inactive, tc.f.code = "forum-db.service", "200"
+			r := bootCheck(t, image(t, "db"), required, tc.f)
+			if r.exit != tc.wantExit || !slices.Contains(lines(r.stderr), reason) {
+				t.Errorf("exit %d, stderr %q; want exit %d and the line %q", r.exit, r.stderr, tc.wantExit, reason)
+			}
+			wantIn := ""
+			if tc.wantAlert != "" {
+				wantIn = reason
+			}
+			// The stub adds a line per call, so equality also means one call.
+			if r.alertArgs != tc.wantAlert || r.alertIn != wantIn {
+				t.Errorf("alert calls %q with stdin %q; want %q with %q", r.alertArgs, r.alertIn, tc.wantAlert, wantIn)
+			}
+		})
+	}
 }

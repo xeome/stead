@@ -1,6 +1,7 @@
 package hostfiles
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -32,6 +33,7 @@ const (
 	redCounter  = "usr/lib/greenboot/red.d/40-stead-boot-counter.sh"
 	redAlert    = "usr/lib/greenboot/red.d/60-stead-alert.sh"
 	leftover    = "usr/libexec/stead/clear-boot-counter"
+	settled     = "usr/libexec/stead/settled"
 	secrets     = "usr/libexec/stead/secrets"
 	badList     = "var/lib/stead/bad-digests"
 	systemUnits = "usr/lib/systemd/system/"
@@ -283,6 +285,7 @@ func TestUpdater(t *testing.T) {
 		writeFile(t, filepath.Join(h.root, badList), "", 0o644) // tmpfiles.d/stead.conf creates it at boot
 		red := afterApply(t)
 		h.fakeBootc(red, red)
+		h.bootTools("ext2/ext3", nextDeployment+stagedDigest+"\n", false)
 		if code := h.run(redRecord); code != 0 {
 			t.Fatalf("red.d record exits %d, want 0", code)
 		}
@@ -305,11 +308,107 @@ func TestRedBootRecord(t *testing.T) {
 		list := filepath.Join(h.root, badList)
 		writeFile(t, list, staleDigest+"\n", 0o644)
 		h.fakeBootc("testdata/staged-null.json", "testdata/staged-null.json")
+		h.bootTools("ext2/ext3", nextDeployment+bootedDigest+"\n", false)
 		if code := h.run(redRecord); code != 0 {
 			t.Fatalf("red.d record exits %d, want 0", code)
 		}
 		if got, want := readFile(t, list), staleDigest+"\n"+bootedDigest+"\n"; got != want {
 			t.Errorf("bad-digests holds %q, want %q", got, want)
+		}
+	})
+}
+
+// greenboot's name for the digest of an update that it is trying.
+const nextDeployment = "greenboot_next_deployment_id="
+
+func TestSettled(t *testing.T) {
+	const status = "status --format=json"
+	noDigest := filepath.Join(t.TempDir(), "status.json")
+	writeFile(t, noDigest, `{"status":{"booted":{"image":{"imageDigest":null}},"staged":null}}`, 0o644)
+	for _, tc := range []struct {
+		name, grubenv, status string
+		also                  []string
+		fails                 string
+		settled               bool
+		wantBootc             []string
+	}{
+		{name: "Boot without an update is settled", grubenv: "env_block=512+1\nboot_success=1\n", settled: true},
+		{name: "another digest", grubenv: "boot_success=0\n" + nextDeployment + stagedDigest + "\n", settled: true, wantBootc: []string{status}},
+		{name: "Boot of an update is not settled", grubenv: "boot_success=0\n" + nextDeployment + bootedDigest + "\nboot_counter=3\n", wantBootc: []string{status}},
+		{name: "Unknown greenboot variable is not settled", grubenv: "greenboot_some_future_name=1\n", also: []string{
+			"greenboot_some_future_name=1\n" + nextDeployment + stagedDigest + "\n",
+			nextDeployment + "sha256:6db06b24\n",
+		}},
+		{name: "grub2-editenv fails", grubenv: "boot_success=1\n", fails: "grub2-editenv"},
+		{name: "bootc fails", grubenv: nextDeployment + stagedDigest + "\n", fails: "bootc", wantBootc: []string{status}},
+		{name: "status without a digest", grubenv: nextDeployment + stagedDigest + "\n", status: noDigest, wantBootc: []string{status}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, grubenv := range append([]string{tc.grubenv}, tc.also...) {
+				h := newHost(t, Settings{})
+				st := cmp.Or(tc.status, "testdata/staged-null.json")
+				h.fakeBootc(st, st)
+				h.bootTools("ext2/ext3", grubenv, false)
+				if tc.fails != "" {
+					p := filepath.Join(h.tmp, "bin", tc.fails)
+					if err := os.Rename(p, p+".real"); err != nil {
+						t.Fatal(err)
+					}
+					writeFile(t, p, "#!/bin/sh\n\"$0.real\" \"$@\"\nexit 1\n", 0o755)
+				}
+				if code := h.run(settled); (code == 0) != tc.settled {
+					t.Errorf("with %q settled exits %d, want 0: %v", grubenv, code, tc.settled)
+				}
+				if all, _ := h.bootCalls(); !slices.Equal(all, []string{"grub2-editenv /boot/grub2/grubenv list"}) {
+					t.Errorf("with %q calls %q, want one list of /boot/grub2/grubenv", grubenv, all)
+				}
+				var got []string
+				if exists(filepath.Join(h.tmp, "bootc.log")) {
+					got = h.bootcCalls()
+				}
+				if !slices.Equal(got, tc.wantBootc) {
+					t.Errorf("with %q bootc calls %q, want %q", grubenv, got, tc.wantBootc)
+				}
+			}
+		})
+	}
+}
+
+func TestBadDigest(t *testing.T) {
+	record := func(t *testing.T, grubenv string, breakIt func(h *host)) string {
+		t.Helper()
+		h := newHost(t, Settings{})
+		list := filepath.Join(h.root, badList)
+		writeFile(t, list, staleDigest+"\n", 0o644)
+		h.fakeBootc("testdata/staged-null.json", "testdata/staged-null.json")
+		h.bootTools("ext2/ext3", grubenv, false)
+		if breakIt != nil {
+			breakIt(h)
+		}
+		if code := h.run(redRecord); code != 0 {
+			t.Errorf("red.d record exits %d, want 0", code)
+		}
+		return readFile(t, list)
+	}
+	const added = staleDigest + "\n" + bootedDigest + "\n"
+	t.Run("red boot of an update", func(t *testing.T) {
+		if got := record(t, nextDeployment+bootedDigest+"\n", nil); got != added {
+			t.Errorf("bad-digests holds %q, want %q", got, added)
+		}
+	})
+	t.Run("Red boot without an update is not recorded", func(t *testing.T) {
+		if got, want := record(t, "boot_success=1\n", nil), staleDigest+"\n"; got != want {
+			t.Errorf("bad-digests holds %q, want %q", got, want)
+		}
+	})
+	t.Run("settled that fails", func(t *testing.T) {
+		for name, breakIt := range map[string]func(h *host){
+			"missing": func(h *host) { os.Remove(filepath.Join(h.root, settled)) },
+			"exits 3": func(h *host) { writeFile(t, filepath.Join(h.root, settled), "#!/bin/sh\nexit 3\n", 0o755) },
+		} {
+			if got := record(t, "boot_success=1\n", breakIt); got != added {
+				t.Errorf("%s: bad-digests holds %q, want %q", name, got, added)
+			}
 		}
 	})
 }
@@ -788,6 +887,7 @@ func TestWrite(t *testing.T) {
 			"usr/libexec/stead/alert":                                                  0o755,
 			"usr/libexec/stead/clear-boot-counter":                                     0o755,
 			"usr/libexec/stead/secrets":                                                0o755,
+			"usr/libexec/stead/settled":                                                0o755,
 			"usr/libexec/stead/unit-failed":                                            0o755,
 			"usr/libexec/stead/update":                                                 0o755,
 		}

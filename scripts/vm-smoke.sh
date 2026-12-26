@@ -158,6 +158,8 @@ gives_up() {
 	now=$(vm $h grub2-editenv /boot/grub2/grubenv list)
 	[[ $now != *boot_counter=* ]] || fail "$1: $h gave up and kept the counter: $now"
 	vm $h '! touch /boot/smoke 2>/dev/null' || fail "$1: /boot is writable"
+	now=$(vm $h cat /var/lib/stead/bad-digests) || fail "$1: cannot read bad-digests"
+	[ -z "$now" ] || fail "$1: a red boot without an update is on the bad list: $now"
 	echo "$1: at rest after $tries boots ($SECONDS s)" >&2
 }
 
@@ -236,6 +238,10 @@ printf 'image: vm-smoke-private\nhostname: login-test.example.com\ntest_host: tr
 	printf 'REGISTRY_USER=%s\nREGISTRY_TOKEN=%s\n' "$user" "$token" >"$tmp/registry.env"
 )
 sops -e --age "$key,$editor" --input-type dotenv --output-type dotenv "$tmp/registry.env" >"$repo/hosts/login-test/secrets/registry.env.sops"
+install -D -m 755 /dev/stdin "$repo/hosts/login-test/rootfs/usr/lib/stead/alert.d/50-smoke" <<'EOS'
+#!/bin/sh
+{ echo "$1: $2"; sed 's/^/  /'; } >>/var/smoke-alerts
+EOS
 build vm-smoke-private
 cat >"$tmp/login.sh" <<'EOS'
 . "$1/lib.sh"
@@ -243,8 +249,26 @@ green login-test
 vm login-test curl -fsS -o /dev/null http://127.0.0.1:5000/ || fail "the app does not answer"
 vm login-test grep -qF "$2" /run/ostree/auth.json || fail "the host has no login for $2"
 vm login-test ip -4 -o address show dev enp0s2 | grep -F ' 10.0.2.15/' >/dev/null || fail "enp0s2 does not have 10.0.2.15"
+
+listed=$(vm login-test cat /var/lib/stead/bad-digests)
+boot=$(boot_id login-test)
+vm login-test 'mkdir -p /etc/systemd/system/web.service.d && printf "[Service]\nExecStart=\nExecStart=/bin/false\n" >/etc/systemd/system/web.service.d/50-smoke.conf'
+vm login-test rm -f /var/smoke-alerts
+vm login-test systemctl reboot || true # the reboot drops the connection
+rebooted login-test "$boot" 180 || fail "login-test does not answer after a reboot"
+boot=$(boot_id login-test)
+green login-test
+[ "$(boot_id login-test)" = "$boot" ] || fail "a broken app without an update rebooted login-test"
+! vm login-test systemctl is-active web.service >/dev/null || fail "web.service is active, so the boot check had no broken app"
+alerts=$(vm login-test cat /var/smoke-alerts) || fail "the broken app sent no alert"
+[ "$(grep -v '^  ' <<<"$alerts")" = "warning: login-test.example.com: apps failed their boot check, and there is no update to undo" ] || fail "the alerts are not one warning: $alerts"
+grep -qxF '  web.service is not active' <<<"$alerts" || fail "the alert does not name web.service: $alerts"
+now=$(vm login-test cat /var/lib/stead/bad-digests)
+[ "$now" = "$listed" ] || fail "bad-digests held '$listed' and now holds '$now'"
+echo "broken app without an update: still boot $boot, alerts: $alerts" >&2
 EOS
 start --host-key "login-test=$tmp/host.key" login-test -- bash "$tmp/login.sh" "$tmp" "$registry"
 finish 0
 ok "a host behind a registry login ($login)"
+ok "a broken app without an update: no reboot, one alert and nothing on the bad list"
 echo "vm-smoke: passed in $SECONDS s"

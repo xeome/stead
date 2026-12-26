@@ -284,8 +284,8 @@ An app's name, which is its file name without `.yml`, and a member's `name` SHAL
 - **THEN** stead prints `images/web/apps/Cache.yml: app name: want lowercase letters, digits and dashes, starting with a letter or digit` and exits 1
 
 ### Requirement: Autostart and rollback default to true
-An app with no `autostart` key SHALL start at boot, and an app with no `rollback` key SHALL roll the host back when it fails its boot check. `autostart: false` and `rollback: false` SHALL be the opt-outs.
+An app with no `autostart` key SHALL start at boot, and an app with no `rollback` key SHALL roll the host back when it fails its boot check as an update. `autostart: false` and `rollback: false` SHALL be the opt-outs.
 
 #### Scenario: Autostart and rollback default to true
-- **WHEN** `images/web/apps/y.yml` sets neither `autostart` nor `rollback`
+- **WHEN** `images/web/apps/y.yml` sets neither `autostart` nor `rollback`, and an update is being tried
 - **THEN** `y.container` holds `WantedBy=multi-user.target`, and the required boot check fails when `y.service` is not active

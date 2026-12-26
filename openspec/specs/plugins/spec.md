@@ -144,11 +144,11 @@ The boot check of an autostart app that sets no `health`, and that sets the key 
 - **THEN** the required script exits 0
 
 #### Scenario: Probed app answering 503 fails
-- **WHEN** `http://127.0.0.1:8080/` of the probed app `site` answers 503 every time
+- **WHEN** `http://127.0.0.1:8080/` of the probed app `site` answers 503 every time while an update is being tried
 - **THEN** the required script names the URL on stderr and exits 1
 
 #### Scenario: Probed app that does not answer fails
-- **WHEN** nothing answers on `http://127.0.0.1:8080/` of the probed app `site`
+- **WHEN** nothing answers on `http://127.0.0.1:8080/` of the probed app `site` while an update is being tried
 - **THEN** the required script exits 1
 
 #### Scenario: App with health is not probed on its host_port
@@ -219,11 +219,11 @@ A `fail` message with no line that holds text SHALL still fail `stead check`, wh
 - **THEN** `stead check` prints `images/web/image.yml: plugin ntfy: templates/etc/x: fail called with no message` and exits 1
 
 ### Requirement: Plugin units
-The units in `check` of a plugin that ships SHALL be enabled by the shared build and reported as `<unit> on: plugin <name> checks it at boot`, except a unit that quadlet makes at boot, such as an app's service, which has no unit file to enable. They SHALL join the required boot check, or the wanted one when the plugin has `rollback: false`, and `greenboot-healthcheck.service` SHALL start after them.
+The units in `check` of a plugin that ships SHALL be enabled by the shared build and reported as `<unit> on: plugin <name> checks it at boot`, except a unit that quadlet makes at boot, such as an app's service, which has no unit file to enable. They SHALL join the required boot check, or the wanted one when the plugin has `rollback: false`, and `greenboot-healthcheck.service` SHALL start after them. A unit in the required one SHALL roll the host back when it fails its boot check as an update.
 
 #### Scenario: Plugin check units join the boot check
 - **WHEN** `plugins/ntfy/plugin.yml` holds `check: [ntfy.service]`, and `ntfy` ships in image `web`
-- **THEN** the boot check drop-in holds `After=site.service tunnel.service x.service y.service ntfy.service`, and the required script fails when `ntfy.service` is not active
+- **THEN** the boot check drop-in holds `After=site.service tunnel.service x.service y.service ntfy.service`, and the required script exits 1 when `ntfy.service` is not active while an update is being tried
 
 #### Scenario: Plugin check unit with rollback: false
 - **WHEN** `plugins/ntfy/plugin.yml` holds `check: [bell.service]` and `rollback: false`, and `bell.service` is not active

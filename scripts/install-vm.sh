@@ -190,8 +190,9 @@ h1() {
 	"${vm[@]}" root@127.0.0.1 "$@"
 }
 # greenboot-healthcheck.service is a oneshot that stays active after it exits,
-# so its state is this boot's verdict: active only after the boot check passed.
-# boot_success in grubenv is not:
+# so it is active only after this boot's check passed. That is a verdict on the
+# apps only while an update is being tried: any other boot, such as the first,
+# passes with a broken app too. boot_success in grubenv is no verdict at all:
 # GRUB cannot clear it on a btrfs /boot, so the last green boot's 1 stays. This
 # poll and the ones below take a failed ssh as "not yet", because sshd refuses
 # logins during a reboot.

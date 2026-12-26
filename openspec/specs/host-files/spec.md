@@ -1,7 +1,7 @@
 # host-files Specification
 
 ## Purpose
-Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each boot that failed its health checks, alert scripts, a unit that decrypts the host's secrets with the host's SSH key, the registry login, the subordinate IDs that apps run in and a boot-time relabel of the host's SSH key. stead writes them into the build context of each image and switches them on by the image's and the host's data. On a host whose `/boot` is on btrfs, a boot that fails its health checks counts the GRUB boot counter down, so a bad image whose boots fail their health checks rolls back. On every host, stead removes the counter that greenboot leaves behind when it gives up, so the host can be rebooted and updated like any other.
+Every stead image carries the same host files: a scheduled updater that never applies an image the host rolled back from, a record of each image that failed its health checks as an update, alert scripts, a unit that decrypts the host's secrets with the host's SSH key, the registry login, the subordinate IDs that apps run in and a boot-time relabel of the host's SSH key. stead writes them into the build context of each image and switches them on by the image's and the host's data. On a host whose `/boot` is on btrfs, a boot that fails its health checks counts the GRUB boot counter down, so a bad image whose boots fail their health checks rolls back. On every host, stead removes the counter that greenboot leaves behind when it gives up, so the host can be rebooted and updated like any other.
 
 ## Requirements
 ### Requirement: Updater
@@ -18,11 +18,30 @@ The updater SHALL NOT apply a downloaded image whose digest is a line of `/var/l
 - **THEN** the updater does not apply it, runs `rpm-ostree cleanup -p` once and exits 0
 
 ### Requirement: Red-boot record
-When a boot fails its health checks, the host SHALL add the digest of the booted image to `/var/lib/stead/bad-digests` as one line and keep every line already there.
+When a boot fails its health checks while an update is being tried, or while stead cannot tell, the host SHALL add the digest of the booted image to `/var/lib/stead/bad-digests` as one line. When `/usr/libexec/stead/settled` exits 0, it SHALL add nothing. It SHALL keep every line already there.
 
 #### Scenario: Red boot is recorded
-- **WHEN** `/var/lib/stead/bad-digests` already lists `sha256:eabb646d…` and a boot of `sha256:6db06b24…` fails its health checks
+- **WHEN** `/var/lib/stead/bad-digests` already lists `sha256:eabb646d…` and the first boot of the update `sha256:6db06b24…` fails its health checks
 - **THEN** the file holds exactly `sha256:eabb646d…` and then `sha256:6db06b24…`, each on one line
+
+#### Scenario: Red boot without an update is not recorded
+- **WHEN** `/var/lib/stead/bad-digests` lists `sha256:eabb646d…` and a normal reboot of `sha256:6db06b24…` fails its health checks
+- **THEN** the file still holds exactly `sha256:eabb646d…`
+
+### Requirement: Settled boot
+`/usr/libexec/stead/settled` SHALL exit 0 only when the boot is surely not trying an update: when `grub2-editenv /boot/grub2/grubenv list` shows no variable that starts with `greenboot_`, or only `greenboot_next_deployment_id` with another digest than the booted image's. In every other case, such as a command that fails, it SHALL exit with another code.
+
+#### Scenario: Boot without an update is settled
+- **WHEN** the list shows `boot_success=1` and no variable that starts with `greenboot_`
+- **THEN** `/usr/libexec/stead/settled` exits 0
+
+#### Scenario: Boot of an update is not settled
+- **WHEN** the host booted `sha256:6db06b24…` and the list shows `greenboot_next_deployment_id=sha256:6db06b24…`
+- **THEN** `/usr/libexec/stead/settled` does not exit 0
+
+#### Scenario: Unknown greenboot variable is not settled
+- **WHEN** the list shows `greenboot_some_future_name=1`
+- **THEN** `/usr/libexec/stead/settled` does not exit 0
 
 ### Requirement: Boot counter on btrfs
 When `/boot` is on btrfs and `boot_counter` is above 0, a boot that fails its health checks SHALL lower it by one before greenboot reads it, also when `/boot` is mounted read-only. When `/boot` cannot be made writable, stead SHALL write nothing and log the reason. On any other file system, stead SHALL NOT change `boot_counter`, except to remove it after greenboot has given up.

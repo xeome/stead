@@ -136,21 +136,25 @@ For every container unit the image SHALL hold a symlink `/usr/lib/bootc/bound-im
 - **THEN** the file holds one line each for `/var/lib/appdata/site`, `/var/lib/appdata/site/uploads`, `/var/lib/appdata/tunnel`, `/var/lib/appdata/x` and `/var/lib/appdata/y`
 
 ### Requirement: Boot check
-A boot check script SHALL fail when a unit of its apps or plugins is not active after 60 s, or when a unit's `NRestarts` changed in those 60 s. The required script SHALL print the failures to stderr and exit 1. The wanted script SHALL run `/usr/libexec/stead/alert warning <title>` with the failures on stdin.
+A unit of an app or a plugin SHALL fail its boot check when it is not active after 60 s, or when its `NRestarts` changed in those 60 s. The required script SHALL print the failures to stderr. Then it SHALL exit 1, unless `/usr/libexec/stead/settled` exits 0: in that case it SHALL run `/usr/libexec/stead/alert warning <title>` once with them on stdin, and exit 0 whatever that returns. The wanted script SHALL run `/usr/libexec/stead/alert warning <title>` with the failures on stdin.
 
 #### Scenario: Boot check passes when every unit is active and healthy
 - **WHEN** every unit of pod app `forum` is active with `NRestarts` unchanged and `http://127.0.0.1:8080/health` answers 200
 - **THEN** the required script exits 0 after 60 s
 
 #### Scenario: Required boot check fails on a restarted unit
-- **WHEN** `NRestarts` of `forum-db.service` grows during the 60 s
+- **WHEN** `NRestarts` of `forum-db.service` grows during the 60 s while an update is being tried
 - **THEN** the required script names `forum-db.service` on stderr and exits 1
 
+#### Scenario: Failed app without an update alerts and passes
+- **WHEN** `forum-db.service` of host `db1.example.com` is not active after a normal reboot
+- **THEN** the required script names `forum-db.service` on stderr, runs `/usr/libexec/stead/alert` once with `warning` and `db1.example.com: apps failed their boot check, and there is no update to undo`, and exits 0
+
 ### Requirement: Boot check deadline
-A boot check script SHALL fail when a `health` URL gives no 2xx answer within 180 s of the script's start. It SHALL measure those 180 s on the clock, so the time that a request takes counts, and SHALL poll each URL in its own shell. It SHALL NOT verify the certificate of an https URL, because a local health URL checks that the app answers, not its certificate.
+A `health` URL SHALL fail its boot check when it gives no 2xx answer within 180 s of the script's start. The script SHALL measure those 180 s on the clock, so the time that a request takes counts, and SHALL poll each URL in its own shell. It SHALL NOT verify the certificate of an https URL, because a local health URL checks that the app answers, not its certificate.
 
 #### Scenario: Required boot check fails on an unhealthy URL
-- **WHEN** `http://127.0.0.1:8080/health` answers 503 every time, 5 s after each request
+- **WHEN** `http://127.0.0.1:8080/health` answers 503 every time, 5 s after each request, while an update is being tried
 - **THEN** the required script names the URL on stderr and exits 1 between 175 s and 180 s after its start
 
 #### Scenario: Health URL with a certificate that curl does not trust

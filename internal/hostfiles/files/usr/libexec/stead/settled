@@ -1,0 +1,19 @@
+#!/bin/bash
+# Exits 0 only when this boot is surely not trying an update. Every doubt gives
+# another code, because then a failed check still leads back to the old image.
+set -euo pipefail
+
+# Only the path /boot/grub2/grubenv makes grub2-editenv use the btrfs block.
+vars=$(grub2-editenv /boot/grub2/grubenv list)
+trying=$(sed -n '/^greenboot_/p' <<<"$vars")
+[ -n "$trying" ] || exit 0
+# The image installs greenboot without a version, and a version may use another
+# name for this value.
+[[ $trying =~ ^greenboot_next_deployment_id=(sha256:[0-9a-f]{64})$ ]] || exit 1
+next=${BASH_REMATCH[1]}
+booted=$(bootc status --format=json | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["status"]["booted"]["image"]["imageDigest"])')
+# Python prints a null digest as None.
+[[ $booted =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+[ "$next" != "$booted" ]
