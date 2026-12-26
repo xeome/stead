@@ -34,7 +34,47 @@ jobs:
       - name: Publish the binaries ("Release of a tag that matches the source")
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
+          version: "v2.20.7"
           args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # A job of its own, because "Re-run failed jobs" must not run goreleaser on a locked release.
+  verify:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Verify the published archives ("Download checked against its release")
+        run: |
+          verify() { gh release verify-asset "$GITHUB_REF_NAME" "$1" -R "$GITHUB_REPOSITORY"; }
+          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -p '*.tar.gz' -D published
+          for f in published/*; do
+            # GitHub may attest a release some time after it is published.
+            try=1
+            until verify "$f"; do
+              if [ $try = 5 ]; then
+                echo "::error::$f does not verify against release $GITHUB_REF_NAME"
+                exit 1
+              fi
+              try=$((try + 1))
+              sleep 30
+            done
+          done
+          mkdir changed
+          cp "$f" changed/
+          f=changed/${f##*/}
+          echo changed >>"$f"
+          if out=$(verify "$f" 2>&1); then
+            echo "::error::a changed copy, $f, verifies against release $GITHUB_REF_NAME"
+            exit 1
+          fi
+          echo "$out"
+          if ! grep -qF "does not contain subject" <<<"$out"; then
+            echo "::error::the changed copy failed for another reason than its content"
+            exit 1
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

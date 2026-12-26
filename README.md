@@ -37,6 +37,8 @@ Download a release archive for linux/amd64 or linux/arm64 from [Releases](https:
 go install github.com/xeome/stead/cmd/stead@latest
 ```
 
+Releases after v0.2.5 are locked, so you can check that a downloaded archive is the published one with `gh release verify-asset v<version> <archive> -R xeome/stead`.
+
 ## Quickstart
 
 1. Start a repo. `stead init` writes `stead.yml` with your age key as the editor key, and makes a key if you have none. It also writes two GitHub workflows, `build.yml` and `scan.yml`. Use `--no-ci` if you don't want them.
