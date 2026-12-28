@@ -1,7 +1,7 @@
 # stead-install Specification
 
 ## Purpose
-`stead install <host>` builds and pushes the image of one host, then prints the steps that put it on a machine that runs another Linux with podman, in one reboot. The steps run as root on that machine. The host keeps the machine's own SSH host key, so its `ssh_host_key` in `host.yml` is that machine's key: `ssh-keyscan -t ed25519 <machine> 2>/dev/null | grep -v '^#' | cut -d' ' -f2-`. stead makes no host key, and no private key leaves the machine. Installing over a system that already runs bootc is not part of it: such a host moves with `bootc switch`.
+`stead install <host>` builds and pushes the image of one host, then prints the steps that put it on a machine that runs another Linux with podman, in one reboot. With `--skip-push` it only prints the steps, for an image that is already pushed. The steps run as root on that machine. The host keeps the machine's own SSH host key, so its `ssh_host_key` in `host.yml` is that machine's key: `ssh-keyscan -t ed25519 <machine> 2>/dev/null | grep -v '^#' | cut -d' ' -f2-`. stead makes no host key, and no private key leaves the machine. Installing over a system that already runs bootc is not part of it: such a host moves with `bootc switch`.
 
 ## Requirements
 ### Requirement: Install builds and pushes one host
@@ -30,8 +30,19 @@ Before it removes tags or builds, `stead install <host>` SHALL refuse the host w
 - **WHEN** podman's login for `registry.example.com/stead/web` is an identity token, and the user runs `stead install web1` on the tip of the release branch
 - **THEN** stead builds and pushes `web1` and prints the steps
 
+### Requirement: Install without a build
+`stead install --skip-push <host>` SHALL print the steps for the image that the registry already holds, and SHALL neither build, push nor run podman. It SHALL refuse a host as `stead install` does when the stead folder at HEAD differs from the tip of the release branch, and SHALL refuse every host, test hosts too, when the stead folder has uncommitted changes or untracked files. It SHALL NOT check the image in the registry.
+
+#### Scenario: Install an image that is already pushed
+- **WHEN** the user runs `stead install --skip-push db1` on the tip of the release branch
+- **THEN** stead runs no podman command, prints the steps that `stead install db1` prints and exits 0
+
+#### Scenario: Skip the push with uncommitted changes
+- **WHEN** `README.md` in the stead folder has an uncommitted change, and the user runs `stead install --skip-push web1`
+- **THEN** stead prints `stead: web1: not installed: the stead folder has uncommitted changes or untracked files`, prints no steps and exits 1
+
 ### Requirement: Printed install steps
-After the push, stead SHALL print numbered steps to run as root on the machine: `podman login` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops when `/boot` is an on-demand mount or a FAT partition, and unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of that host key into the new system; one reboot; the checks after it. It SHALL print no private key.
+stead SHALL print numbered steps to run as root on the machine: `podman login` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops when `/boot` is an on-demand mount or a FAT partition, and unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of that host key into the new system; one reboot; the checks after it. It SHALL print no private key.
 
 #### Scenario: Install steps for a private registry
 - **WHEN** `images/db/image.yml` has `address: registry.example.com/stead/db` and does not set `public: true`, and the user runs `stead install db1`

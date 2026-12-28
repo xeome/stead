@@ -63,7 +63,7 @@ func init() {
 		{"build", "[image...]", "Build the shared image and the host images of each image, by default of every image.", buildCmd},
 		{"update", "[app...]", "Write the current digest of each app image into the app files, by default of every app.", update},
 		{"push", "[image [host...]]", "Push the host images that match the tip of the release branch, by default of every host.", push},
-		{"install", "<host>", "Build and push the image of host, then print the steps that install it on a machine.", install},
+		{"install", "[--skip-push] <host>", "Build and push the image of host, then print the steps that install it on a machine. --skip-push only prints the steps, for an image that is already pushed.", install},
 		{"secret", "edit <host> <name>", "Edit hosts/<host>/secrets/<name>.env.sops with sops.", editSecret},
 		{"version", "", "Print the version, then the revision the CLI was built from.", printVersion},
 		{"release-tip", "", "Print the commit of the release branch on origin that stead push compares images against.", printReleaseTip},

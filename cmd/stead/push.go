@@ -191,6 +191,7 @@ func testHost(tip, host string) bool {
 }
 
 func install(fs *flag.FlagSet, args []string) error {
+	skipPush := fs.Bool("skip-push", false, "only print the steps, for an image that is already pushed")
 	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
 		return errUsage
@@ -206,11 +207,13 @@ func install(fs *flag.FlagSet, args []string) error {
 			return fmt.Errorf("%s: not installed: %s", host, why)
 		}
 	}
-	r, err := buildImages(nil, host)
-	if err != nil {
-		return err
+	var r *repo.Repo
+	if *skipPush {
+		r, err = loadCommitted(host)
+	} else if r, err = buildImages(nil, host); err == nil {
+		err = pushTo(r, []string{host}, branch, tip)
 	}
-	if err := pushTo(r, []string{host}, branch, tip); err != nil {
+	if err != nil {
 		return err
 	}
 	fmt.Printf("Run these steps as root on the machine that becomes %s:\n", host)
@@ -221,6 +224,27 @@ func install(fs *flag.FlagSet, args []string) error {
 		}
 	}
 	return nil
+}
+
+func loadCommitted(host string) (*repo.Repo, error) {
+	git := exec.Command("git", "status", "--porcelain", "--", ".")
+	git.Stderr = os.Stderr
+	status, err := git.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	// The steps come from the files in this folder, but the pushed image comes from a commit.
+	if len(status) > 0 {
+		return nil, fmt.Errorf("%s: not installed: the stead folder has uncommitted changes or untracked files", host)
+	}
+	r, ok := load(".", ".")
+	if !ok {
+		return nil, errReported
+	}
+	if r.Hosts[host] == nil {
+		return nil, fmt.Errorf("no host named %s", host)
+	}
+	return r, nil
 }
 
 // The last step is advice and has none.

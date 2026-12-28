@@ -99,6 +99,8 @@ podman login registry.example.com
 stead install web1
 ```
 
+If CI has already pushed the image, `stead install --skip-push web1` prints the same commands without building or pushing. It does not check that the registry holds the current image.
+
 To add a secret, run `stead secret edit <host> <name>`. For a private registry, drop `public: true` and add a `registry` secret that holds `REGISTRY_USER` and `REGISTRY_TOKEN`.
 
 ## Try an image in a local VM
@@ -262,7 +264,7 @@ usage: stead <command> [arguments]
   stead build [image...]           Build the shared image and the host images of each image, by default of every image.
   stead update [app...]            Write the current digest of each app image into the app files, by default of every app.
   stead push [image [host...]]     Push the host images that match the tip of the release branch, by default of every host.
-  stead install <host>             Build and push the image of host, then print the steps that install it on a machine.
+  stead install [--skip-push] <host> Build and push the image of host, then print the steps that install it on a machine. --skip-push only prints the steps, for an image that is already pushed.
   stead vm run [--host-key <host>=<file>]... [--qemu-args <host>=<args>]... <host>... -- <command> [args...] Boot the images of test hosts in local VMs, run command against them, remove the VMs and exit with the command's exit code.
   stead secret edit <host> <name>  Edit hosts/<host>/secrets/<name>.env.sops with sops.
   stead version                    Print the version, then the revision the CLI was built from.

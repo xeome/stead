@@ -93,7 +93,7 @@ A command given arguments that its usage does not allow SHALL print its usage to
 
 #### Scenario: Install with no host
 - **WHEN** the user runs `stead install`
-- **THEN** stead prints `usage: stead install <host>` and the summary of the command to stderr, prints nothing to stdout and exits 2
+- **THEN** stead prints `usage: stead install [--skip-push] <host>` and the summary of the command to stderr, prints nothing to stdout and exits 2
 
 ### Requirement: Flag after the folder
 `stead check` and `stead init` SHALL read their flags both before and after the folder argument.

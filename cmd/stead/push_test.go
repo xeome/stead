@@ -497,6 +497,73 @@ func TestInstall(t *testing.T) {
 		}
 	})
 
+	// podman version and podman login are not in the log, so they fail instead.
+	noPrograms := []string{"PODMAN_VERSION=1.0.0", "NO_LOGIN=registry.example.com/stead/db", "SKOPEO_FAIL=1"}
+
+	t.Run("Install an image that is already pushed", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		r := runStead(t, relBin, b, []string{"install", "--skip-push", "db1"}, noPrograms)
+		_, want, _ := strings.Cut(installPrivate, "db1 "+digestOf(db1)+"\n")
+		if got := strings.Join(r.stdout, "\n"); r.code != 0 || r.podman != nil || got != want {
+			t.Errorf("exit %d, podman ran %q, stdout:\n%s\nwant exit 0, no podman command and:\n%s\n%s", r.code, r.podman, got, want, strings.Join(r.stderr, "\n"))
+		}
+	})
+
+	t.Run("Skip the push with uncommitted changes", func(t *testing.T) {
+		for _, host := range []string{"web1", "web1-test"} {
+			for _, file := range []string{"README.md", "notes.txt"} {
+				b := pushSetup(t, "", release)
+				write(file, "changed\n")(t, b.dir)
+				r := runStead(t, relBin, b, []string{"install", "--skip-push", host}, nil)
+				want := []string{"stead: " + host + ": not installed: the stead folder has uncommitted changes or untracked files", ""}
+				if r.code != 1 || r.podman != nil || !slices.Equal(r.stdout, []string{""}) || !slices.Equal(r.stderr, want) {
+					t.Errorf("%s with %s written: exit %d, podman ran %q, stdout %q, stderr %q; want exit 1, no podman command, no stdout and stderr %q", host, file, r.code, r.podman, r.stdout, r.stderr, want)
+				}
+			}
+		}
+	})
+
+	t.Run("skip the push with a change outside the stead folder", func(t *testing.T) {
+		b := pushSetup(t, "infra", release)
+		write("../notes.txt", "changed\n")(t, b.dir)
+		r := runStead(t, relBin, b, []string{"install", "--skip-push", "web1"}, nil)
+		if r.code != 0 || r.podman != nil || !has(r.stdout, "--target-imgref "+web1) {
+			t.Errorf("exit %d, podman ran %q, stdout %q, stderr %q; want exit 0, no podman command and the install steps", r.code, r.podman, r.stdout, r.stderr)
+		}
+	})
+
+	t.Run("skip the push when git status fails", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		git(t, b.dir, "config", "status.showUntrackedFiles", "nope")
+		r := runStead(t, relBin, b, []string{"install", "--skip-push", "web1"}, nil)
+		if r.code != 1 || r.podman != nil || !slices.Equal(r.stdout, []string{""}) || !has(r.stderr, "stead: git status: exit status 128") {
+			t.Errorf("exit %d, podman ran %q, stdout %q, stderr %q; want exit 1, no podman command, no stdout and the git status error", r.code, r.podman, r.stdout, r.stderr)
+		}
+	})
+
+	t.Run("skip the push on a branch commit", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		git(t, b.dir, "checkout", "-q", "-b", "topic")
+		commitFile(t, b.dir, "notes.txt")
+		r := runStead(t, relBin, b, []string{"install", "--skip-push", "web1"}, nil)
+		want := []string{"stead: web1: not installed: the stead folder differs from the tip of main", ""}
+		if r.code != 1 || r.podman != nil || !slices.Equal(r.stdout, []string{""}) || !slices.Equal(r.stderr, want) {
+			t.Errorf("web1: exit %d, podman ran %q, stdout %q, stderr %q; want exit 1, no podman command, no stdout and stderr %q", r.code, r.podman, r.stdout, r.stderr, want)
+		}
+		r = runStead(t, relBin, b, []string{"install", "--skip-push", "web1-test"}, nil)
+		if r.code != 0 || r.podman != nil || !has(r.stdout, "--target-imgref "+web1Test) {
+			t.Errorf("web1-test: exit %d, podman ran %q, stdout %q, stderr %q; want exit 0, no podman command and the install steps", r.code, r.podman, r.stdout, r.stderr)
+		}
+	})
+
+	t.Run("skip the push of an unknown host", func(t *testing.T) {
+		b := pushSetup(t, "", release)
+		r := runStead(t, relBin, b, []string{"install", "--skip-push", "nope"}, nil)
+		if want := []string{"stead: no host named nope", ""}; r.code != 1 || r.podman != nil || !slices.Equal(r.stdout, []string{""}) || !slices.Equal(r.stderr, want) {
+			t.Errorf("exit %d, podman ran %q, stdout %q, stderr %q; want exit 1, no podman command, no stdout and stderr %q", r.code, r.podman, r.stdout, r.stderr, want)
+		}
+	})
+
 	t.Run("Install on a machine with another SSH host key", func(t *testing.T) {
 		b := pushSetup(t, "", release, replace("hosts/db1/host.yml", db1Key, db1Key+" root@db1"))
 		r := runStead(t, relBin, b, []string{"install", "db1"}, nil)
