@@ -99,7 +99,12 @@ up() {
 	fail "no ssh login as $1"
 }
 up fedora
-"${vm[@]}" fedora@127.0.0.1 'cloud-init status --wait >/dev/null; command -v podman >/dev/null || sudo dnf -y -q install podman'
+"${vm[@]}" fedora@127.0.0.1 'cloud-init status --wait >/dev/null; set -e
+	command -v podman >/dev/null || sudo dnf -y -q install podman
+	command -v nft >/dev/null || sudo dnf -y -q install nftables'
+# Docker sets this policy, which cuts off podman's own network. bootc pulls the
+# app image inside the container, so step 2 fails here without --network=host.
+"${vm[@]}" fedora@127.0.0.1 'sudo nft "add table ip filter; add chain ip filter FORWARD { type filter hook forward priority 0; policy drop; }"'
 
 # OpenSSH 10.2 prints a "# <host> SSH-2.0-..." line on stdout before the key.
 key=$(ssh-keyscan -p "$port" -t ed25519 127.0.0.1 2>/dev/null | grep -v '^#' | cut -d' ' -f2-)

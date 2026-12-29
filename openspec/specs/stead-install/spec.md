@@ -42,11 +42,11 @@ Before it removes tags or builds, `stead install <host>` SHALL refuse the host w
 - **THEN** stead prints `stead: web1: not installed: the stead folder has uncommitted changes or untracked files`, prints no steps and exits 1
 
 ### Requirement: Printed install steps
-stead SHALL print numbered steps to run as root on the machine: `podman login` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run`, which stops when `/boot` is an on-demand mount or a FAT partition, and unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of that host key into the new system; one reboot; the checks after it. It SHALL print no private key.
+stead SHALL print numbered steps to run as root on the machine: `podman login` unless `image.yml` sets `public: true`; `bootc install to-existing-root` of `<address>:<host>` in a privileged `podman run` on the machine's own network, which stops when `/boot` is an on-demand mount or FAT, and unless the machine's SSH host key is `ssh_host_key` and root has an SSH key without `command=`; a copy of that host key into the new system; one reboot; the checks after it. It SHALL print no private key.
 
 #### Scenario: Install steps for a private registry
 - **WHEN** `images/db/image.yml` has `address: registry.example.com/stead/db` and does not set `public: true`, and the user runs `stead install db1`
-- **THEN** the steps start with `podman login --authfile /etc/ostree/auth.json registry.example.com`, and the install runs `podman run --rm --authfile /etc/ostree/auth.json --privileged …`
+- **THEN** the steps start with `podman login --authfile /etc/ostree/auth.json registry.example.com`, and the install runs `podman run --rm --authfile /etc/ostree/auth.json --privileged --network=host …`
 
 #### Scenario: Install steps for a public registry
 - **WHEN** `images/web/image.yml` sets `public: true`, and the user runs `stead install web1`

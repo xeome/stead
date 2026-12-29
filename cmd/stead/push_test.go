@@ -330,7 +330,7 @@ Run these steps as root on the machine that becomes db1:
     elif grep -Eq ' /boot (autofs|vfat) ' /proc/self/mounts; then
       echo "stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again"; false
     elif grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then
-      podman run --rm --authfile /etc/ostree/auth.json --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/db:db1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/db:db1
+      podman run --rm --authfile /etc/ostree/auth.json --privileged --network=host --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/db:db1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/db:db1
     else
       echo "stopped: copy the keys of the user you log in as, then run this step again: install -D -m 600 ~<user>/.ssh/authorized_keys /root/.ssh/authorized_keys"; false
     fi
@@ -355,7 +355,7 @@ Run these steps as root on the machine that becomes open1:
     if grep -Eq ' /boot (autofs|vfat) ' /proc/self/mounts; then
       echo "stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again"; false
     elif grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then
-      podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/open:open1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/open:open1
+      podman run --rm --privileged --network=host --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target registry.example.com/stead/open:open1 bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref registry.example.com/stead/open:open1
     else
       echo "stopped: copy the keys of the user you log in as, then run this step again: install -D -m 600 ~<user>/.ssh/authorized_keys /root/.ssh/authorized_keys"; false
     fi
@@ -434,7 +434,7 @@ func TestInstall(t *testing.T) {
 		b := pushSetup(t, "", release)
 		r := runStead(t, relBin, b, []string{"install", "db1"}, nil)
 		if r.code != 0 || !slices.Contains(r.stdout, "    podman login --authfile /etc/ostree/auth.json registry.example.com") ||
-			!has(r.stdout, "podman run --rm --authfile /etc/ostree/auth.json --privileged") || !has(r.stdout, "--target-imgref "+db1) {
+			!has(r.stdout, "podman run --rm --authfile /etc/ostree/auth.json --privileged --network=host") || !has(r.stdout, "--target-imgref "+db1) {
 			t.Errorf("exit %d, stdout:\n%s\nwant exit 0, the podman login step and podman run with --authfile", r.code, strings.Join(r.stdout, "\n"))
 		}
 	})
@@ -442,7 +442,7 @@ func TestInstall(t *testing.T) {
 	t.Run("Install steps for a public registry", func(t *testing.T) {
 		b := pushSetup(t, "", release)
 		r := runStead(t, relBin, b, []string{"install", "web1"}, nil)
-		if r.code != 0 || has(r.stdout, "podman login") || has(r.stdout, "--authfile") || !has(r.stdout, "podman run --rm --privileged") {
+		if r.code != 0 || has(r.stdout, "podman login") || has(r.stdout, "--authfile") || !has(r.stdout, "podman run --rm --privileged --network=host") {
 			t.Errorf("exit %d, stdout:\n%s\nwant exit 0, podman run and no registry login", r.code, strings.Join(r.stdout, "\n"))
 		}
 	})

@@ -272,12 +272,14 @@ func installSteps(r *repo.Repo, host string) []installStep {
 			"  echo \"stopped: this machine's SSH host key is not ssh_host_key in hosts/" + host + "/host.yml; run ssh-keyscan -t ed25519 <address> and put its key there, then run stead build and stead install again\"; false\n" +
 			"elif"
 	}
+	// --network=host: Docker's firewall rule cuts off podman's own network, and
+	// bootc pulls the app images only after it has emptied /boot.
 	return append(steps,
 		installStep{"Install " + ref + " over the running system. The install empties /boot and cannot be retried, and the new system has no other login than root's SSH keys. So it stops when /boot is an on-demand mount or a FAT partition, and unless " + unless + "/root/.ssh/authorized_keys holds a key without command=:",
 			check + " grep -Eq ' /boot (autofs|vfat) ' /proc/self/mounts; then\n" +
 				"  echo \"stopped: /boot is an on-demand mount or a FAT partition, and the install can empty it and then fail. A FAT /boot cannot take this install. For any other, give /boot a line in /etc/fstab with neither x-systemd.automount nor noauto, reboot this machine, then run this step again\"; false\n" +
 				"elif grep -Ev '^[[:space:]]*(#|$)' /root/.ssh/authorized_keys | grep -qv 'command='; then\n" +
-				"  podman run --rm" + authfile + " --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target " + ref +
+				"  podman run --rm" + authfile + " --privileged --network=host --pid=host --security-opt label=type:unconfined_t -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /:/target " + ref +
 				" bootc install to-existing-root --acknowledge-destructive --bound-images=pull --root-ssh-authorized-keys /target/root/.ssh/authorized_keys --target-imgref " + ref + "\n" +
 				"else\n" +
 				"  echo \"stopped: copy the keys of the user you log in as, then run this step again: install -D -m 600 ~<user>/.ssh/authorized_keys /root/.ssh/authorized_keys\"; false\n" +
